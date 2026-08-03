@@ -143,9 +143,13 @@ fun createDeviceProfile(
 	maxStreamingBitrate = maxBitrate
 
 	/// Transcoding profiles
-	// Video — kiosk forces HEVC-only transcoding when the device can decode it.
+	// Video — kiosk prefers H.264 first: encoding starts much faster than HEVC,
+	// which matters for live-TV channel zapping when DirectPlay is unavailable.
 	val hlsVideoCodecs = when {
-		BuildConfig.KIOSK_MODE && supportsHevc -> arrayOf(Codec.Video.HEVC)
+		BuildConfig.KIOSK_MODE -> listOfNotNull(
+			Codec.Video.H264,
+			if (supportsHevc) Codec.Video.HEVC else null,
+		).toTypedArray()
 		else -> listOfNotNull(
 			if (supportsHevc) Codec.Video.HEVC else null,
 			Codec.Video.H264,

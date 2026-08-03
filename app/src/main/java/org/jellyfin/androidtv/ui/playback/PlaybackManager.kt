@@ -80,16 +80,36 @@ class PlaybackManager(
 		startTimeTicks: Long,
 		callback: Response<StreamInfo>
 	) = lifecycleOwner.lifecycleScope.launch {
-		if (stream.playSessionId != null && stream.playMethod != PlayMethod.DIRECT_PLAY) {
-			withContext(Dispatchers.IO) {
-				api.hlsSegmentApi.stopEncodingProcess(api.deviceInfo.id, stream.playSessionId)
-			}
-		}
+		stopEncodingProcess(stream)
 
 		getVideoStreamInfoInternal(options, startTimeTicks).fold(
 			onSuccess = { callback.onResponse(it) },
 			onFailure = { callback.onError(Exception(it)) },
 		)
+	}
+
+	/**
+	 * Tell the server to tear down an in-flight transcode / live-stream session.
+	 * Call this before opening a new live-TV channel so the global live-stream
+	 * lock and ffmpeg worker are freed promptly.
+	 */
+	fun stopEncoding(
+		lifecycleOwner: LifecycleOwner,
+		stream: StreamInfo?,
+	) = lifecycleOwner.lifecycleScope.launch {
+		stopEncodingProcess(stream)
+	}
+
+	suspend fun awaitStopEncoding(stream: StreamInfo?) = stopEncodingProcess(stream)
+
+	private suspend fun stopEncodingProcess(stream: StreamInfo?) {
+		val playSessionId = stream?.playSessionId ?: return
+		if (stream.playMethod == PlayMethod.DIRECT_PLAY) return
+		runCatching {
+			withContext(Dispatchers.IO) {
+				api.hlsSegmentApi.stopEncodingProcess(api.deviceInfo.id, playSessionId)
+			}
+		}
 	}
 
 	private suspend fun getVideoStreamInfoInternal(

@@ -37,6 +37,7 @@ import androidx.leanback.widget.Row;
 import androidx.leanback.widget.RowPresenter;
 import androidx.lifecycle.Lifecycle;
 
+import org.jellyfin.androidtv.BuildConfig;
 import org.jellyfin.androidtv.R;
 import org.jellyfin.androidtv.constant.CustomMessage;
 import org.jellyfin.androidtv.data.repository.CustomMessageRepository;
@@ -124,6 +125,11 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
     private boolean mIsVisible = false;
     private boolean mPopupPanelVisible = false;
     private boolean navigating = false;
+    /** Channel-list index targeted by an in-progress up/down zap sequence (-1 = none). */
+    private int mZapChannelIndex = -1;
+    private UUID mPendingZapChannelId;
+    private final Runnable mZapTuneRunnable = this::commitPendingZap;
+    private static final long ZAP_DEBOUNCE_MS = 400;
 
     protected LeanbackOverlayFragment leanbackOverlayFragment;
 
@@ -518,8 +524,22 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
                     }
                 }
 
-                if (playbackControllerContainer.getValue().getPlaybackController().isLiveTv() && !mPopupPanelVisible && !mGuideVisible && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    if (!leanbackOverlayFragment.isControlsOverlayVisible()) {
+                if (playbackControllerContainer.getValue().getPlaybackController().isLiveTv() && !mPopupPanelVisible && !mGuideVisible) {
+                    // Offsets follow the channel list order, so down moves to the next channel
+                    int channelOffset = 0;
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP) channelOffset = -1;
+                    else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) channelOffset = 1;
+
+                    if (BuildConfig.KIOSK_MODE && channelOffset != 0) {
+                        // Elderly-friendly: up/down tune directly instead of opening the
+                        // channel changer or the info bar.
+                        leanbackOverlayFragment.setShouldShowOverlay(false);
+                        leanbackOverlayFragment.hideOverlay();
+                        if (event.getRepeatCount() == 0) switchToAdjacentChannel(channelOffset);
+                        return true;
+                    }
+
+                    if (!BuildConfig.KIOSK_MODE && keyCode == KeyEvent.KEYCODE_DPAD_DOWN && !leanbackOverlayFragment.isControlsOverlayVisible()) {
                         leanbackOverlayFragment.setShouldShowOverlay(false);
                         leanbackOverlayFragment.hideOverlay();
                         showQuickChannelChanger();
@@ -631,6 +651,74 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
         return mCurrentGuideEnd;
     }
 
+    /**
+     * Tune to the channel [offset] positions away from the current one in the channel list,
+     * wrapping around at both ends. Rapid presses only update the pending target; the
+     * actual tune is debounced so we don't start overlapping playback sessions.
+     */
+    private void switchToAdjacentChannel(int offset) {
+        List<BaseItemDto> channels = TvManager.getAllChannels();
+        if (channels == null || channels.isEmpty()) {
+            // Channels are still loading (see prepareChannelAdapter), swallow the key press
+            TvManager.loadAllChannels(this, response -> null);
+            return;
+        }
+
+        int index = mZapChannelIndex;
+        if (index < 0) {
+            BaseItemDto current = playbackControllerContainer.getValue().getPlaybackController().getCurrentlyPlayingItem();
+            if (current == null) return;
+
+            index = TvManager.getAllChannelsIndex(current.getId());
+            if (index < 0) {
+                UUID last = TvManager.getLastLiveTvChannel();
+                index = last != null ? TvManager.getAllChannelsIndex(last) : -1;
+            }
+        }
+        if (index < 0) return;
+
+        int target = Math.floorMod(index + offset, channels.size());
+        mZapChannelIndex = target;
+        mPendingZapChannelId = channels.get(target).getId();
+
+        mHandler.removeCallbacks(mZapTuneRunnable);
+        mHandler.postDelayed(mZapTuneRunnable, ZAP_DEBOUNCE_MS);
+    }
+
+    private void commitPendingZap() {
+        UUID id = mPendingZapChannelId;
+        mPendingZapChannelId = null;
+        // Keep mZapChannelIndex until tune settles so further presses continue from
+        // the intended target rather than the still-playing previous channel.
+        if (id == null) return;
+
+        PlaybackController controller = playbackControllerContainer.getValue().getPlaybackController();
+        if (controller != null && controller.getCurrentlyPlayingItem() != null
+                && controller.getCurrentlyPlayingItem().getId().equals(id)) {
+            mZapChannelIndex = -1;
+            return;
+        }
+
+        CustomPlaybackOverlayFragmentHelperKt.tuneToChannel(this, id);
+    }
+
+    /** Drop any in-flight zap debounce (e.g. when tuning from the guide). */
+    public void clearZapState() {
+        mZapChannelIndex = -1;
+        mPendingZapChannelId = null;
+        mHandler.removeCallbacks(mZapTuneRunnable);
+    }
+
+    /**
+     * A tune finished starting playback. Keep accumulating if the user already
+     * pressed up/down again while the previous tune was in flight.
+     */
+    public void onChannelTuneSettled() {
+        if (mPendingZapChannelId == null) {
+            mZapChannelIndex = -1;
+        }
+    }
+
     public void switchChannel(UUID id) {
         switchChannel(id, true);
     }
@@ -641,11 +729,11 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
             if (hideGuide)
                 hideGuide();
         } else {
-            playbackControllerContainer.getValue().getPlaybackController().stop();
             if (hideGuide)
                 hideGuide();
 
-            CustomPlaybackOverlayFragmentHelperKt.playChannel(this, id);
+            clearZapState();
+            CustomPlaybackOverlayFragmentHelperKt.tuneToChannel(this, id);
         }
     }
 
@@ -1292,12 +1380,25 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
     }
 
     private void prepareChannelAdapter() {
+        // Reuse the already-loaded channel list when possible so every channel
+        // switch doesn't trigger another getLiveTvChannels round-trip.
+        List<BaseItemDto> channels = TvManager.getAllChannels();
+        if (channels != null && !channels.isEmpty()) {
+            if (mChapterRow == null) {
+                ArrayObjectAdapter channelAdapter = new ArrayObjectAdapter(new ChannelCardPresenter());
+                channelAdapter.addAll(0, channels);
+                mChapterRow = new ListRow(new HeaderItem(requireContext().getString(R.string.channels)), channelAdapter);
+                mPopupRowAdapter.add(mChapterRow);
+            }
+            return;
+        }
+
         // create quick channel change row
         TvManager.loadAllChannels(this, response -> {
-            List<BaseItemDto> channels = TvManager.getAllChannels();
-            if (channels == null) return null;
+            List<BaseItemDto> loaded = TvManager.getAllChannels();
+            if (loaded == null) return null;
             ArrayObjectAdapter channelAdapter = new ArrayObjectAdapter(new ChannelCardPresenter());
-            channelAdapter.addAll(0, channels);
+            channelAdapter.addAll(0, loaded);
             if (mChapterRow != null) mPopupRowAdapter.remove(mChapterRow);
             mChapterRow = new ListRow(new HeaderItem(requireContext().getString(R.string.channels)), channelAdapter);
             mPopupRowAdapter.add(mChapterRow);

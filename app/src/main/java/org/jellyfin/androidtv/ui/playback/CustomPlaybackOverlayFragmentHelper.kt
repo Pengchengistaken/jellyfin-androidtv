@@ -4,7 +4,9 @@ import android.view.View
 import android.widget.Toast
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.R
@@ -22,6 +24,8 @@ import timber.log.Timber
 import java.time.Instant
 import java.util.UUID
 import kotlin.time.Duration
+
+private var activeTuneJob: Job? = null
 
 fun CustomPlaybackOverlayFragment.toggleFavorite() {
 	val header = mSelectedProgramView as? GuideChannelHeader
@@ -62,29 +66,69 @@ fun CustomPlaybackOverlayFragment.refreshSelectedProgram() {
 }
 
 fun CustomPlaybackOverlayFragment.playChannel(id: UUID) {
+	tuneToChannel(id)
+}
+
+/**
+ * Stop the current live-TV session (including the server-side encode / live-stream
+ * lock) and then open [id]. Sequencing the stop before the open is important —
+ * overlapping live-stream opens are serialized on the server and can add many
+ * seconds to channel-zap latency.
+ *
+ * Concurrent calls cancel the previous tune so rapid D-pad presses only settle
+ * on the latest requested channel.
+ */
+fun CustomPlaybackOverlayFragment.tuneToChannel(id: UUID) {
 	val api by inject<ApiClient>()
+	val playbackManager by inject<PlaybackManager>()
 	val playbackControllerContainer by inject<PlaybackControllerContainer>()
+	val controller = playbackControllerContainer.playbackController ?: return
 
-	lifecycleScope.launch {
-		runCatching {
-			withContext(Dispatchers.IO) {
-				api.userLibraryApi.getItem(id).content
+	activeTuneJob?.cancel()
+	activeTuneJob = lifecycleScope.launch {
+		try {
+			val previousStream = controller.currentStreamInfo
+
+			// Local stop first (IDLE + ExoPlayer stop + progress report).
+			// skipServerSession=true because we close the encode session ourselves below.
+			controller.stop(true)
+
+			// Wait for the previous live-stream / transcode to be released.
+			playbackManager.awaitStopEncoding(previousStream)
+
+			val cached = TvManager.getAllChannels()?.firstOrNull { it.id == id }
+			val channelResult = if (cached != null) {
+				Result.success(cached)
+			} else {
+				runCatching {
+					withContext(Dispatchers.IO) {
+						api.userLibraryApi.getItem(id).content
+					}
+				}
 			}
-		}.fold(
-			onSuccess = { channel ->
-				playbackControllerContainer.playbackController?.setItems(listOf(channel))
-				playbackControllerContainer.playbackController?.play(0)
-			},
-			onFailure = {
-				Toast.makeText(
-					requireContext(),
-					getString(R.string.msg_video_playback_error),
-					Toast.LENGTH_LONG
-				).show()
 
-				closePlayer()
-			},
-		)
+			channelResult.fold(
+				onSuccess = { channel ->
+					Timber.i("Tuning to channel %s (%s)", channel.number, channel.name)
+					controller.setItems(listOf(channel))
+					controller.play(0)
+					onChannelTuneSettled()
+				},
+				onFailure = {
+					clearZapState()
+					Toast.makeText(
+						requireContext(),
+						getString(R.string.msg_video_playback_error),
+						Toast.LENGTH_LONG
+					).show()
+
+					closePlayer()
+				},
+			)
+		} catch (e: CancellationException) {
+			Timber.d("Channel tune cancelled for %s", id)
+			throw e
+		}
 	}
 }
 

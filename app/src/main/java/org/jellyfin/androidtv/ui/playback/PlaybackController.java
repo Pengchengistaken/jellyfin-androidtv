@@ -12,7 +12,6 @@ import android.view.WindowManager;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.jellyfin.androidtv.BuildConfig;
 import org.jellyfin.androidtv.R;
 import org.jellyfin.androidtv.data.compat.PlaybackException;
 import org.jellyfin.androidtv.data.compat.StreamInfo;
@@ -521,14 +520,11 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         internalOptions.setItemId(item.getId());
         internalOptions.setMediaSources(item.getMediaSources());
         internalOptions.setAlwaysBurnInSubtitleWhenTranscoding(userPreferences.getValue().get(UserPreferences.Companion.getSubtitlesBurnDuringTranscode()));
-        // Kiosk live TV always forces server-side HEVC transcoding (no DirectPlay / DirectStream).
-        if (BuildConfig.KIOSK_MODE && isLiveTv) {
-            internalOptions.setEnableDirectPlay(false);
-            internalOptions.setEnableDirectStream(false);
-        } else {
-            if (playbackRetries > 0 || (isLiveTv && !directStreamLiveTv)) internalOptions.setEnableDirectPlay(false);
-            if (playbackRetries > 1) internalOptions.setEnableDirectStream(false);
-        }
+        // Prefer DirectPlay/DirectStream for fast channel zapping; fall back to
+        // transcoding on retry (see playerErrorReset). Kiosk still caps bitrate via
+        // applyKioskPlaybackDefaults and prefers a fast H.264 encode profile.
+        if (playbackRetries > 0 || (isLiveTv && !directStreamLiveTv)) internalOptions.setEnableDirectPlay(false);
+        if (playbackRetries > 1) internalOptions.setEnableDirectStream(false);
         if (mCurrentOptions != null) {
             internalOptions.setSubtitleStreamIndex(mCurrentOptions.getSubtitleStreamIndex());
             internalOptions.setAudioStreamIndex(mCurrentOptions.getAudioStreamIndex());
@@ -690,6 +686,17 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
         if (mVideoManager != null) {
             mVideoManager.setMediaStreamInfo(api.getValue(), response);
+        }
+
+        // Live TV has no intro/credit segments; don't wait on an extra network hop
+        // before starting playback (channel zapping latency).
+        if (item.getType() == BaseItemKind.TV_CHANNEL) {
+            if (mVideoManager != null) {
+                mVideoManager.start();
+            }
+            dataRefreshService.getValue().setLastPlayedItem(item);
+            reportingHelper.getValue().reportStart(mFragment, PlaybackController.this, item, response, mbPos, false);
+            return;
         }
 
         PlaybackControllerHelperKt.applyMediaSegments(this, item, () -> {
@@ -876,6 +883,15 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     }
 
     public void stop() {
+        stop(false);
+    }
+
+    /**
+     * @param skipServerSession when true, do not ask the server to stop the
+     *                          encode / live-stream session — the caller will
+     *                          await that itself (used by live-TV channel zap).
+     */
+    public void stop(boolean skipServerSession) {
         refreshCurrentPosition();
         Timber.i("stop called at %s", mCurrentPosition);
         stopReportLoop();
@@ -886,6 +902,11 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             if (getCurrentlyPlayingItem() != null && mCurrentStreamInfo != null) {
                 Long mbPos = mCurrentPosition * 10000;
                 reportingHelper.getValue().reportStopped(mFragment, getCurrentlyPlayingItem(), mCurrentStreamInfo, mbPos);
+                // Free the server-side live-stream / transcode session so the next
+                // channel open is not blocked by the previous one.
+                if (!skipServerSession && mFragment != null) {
+                    playbackManager.getValue().stopEncoding(mFragment, mCurrentStreamInfo);
+                }
             }
             clearPlaybackSessionOptions();
         }
@@ -1229,6 +1250,13 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     @Override
     public void onPrepared() {
+        // Rapid channel zaps can stop/clear the session while ExoPlayer still
+        // delivers a playing callback from the previous item.
+        if (mCurrentStreamInfo == null) {
+            Timber.w("onPrepared ignored — stream info already cleared");
+            return;
+        }
+
         if (mPlaybackState == PlaybackState.BUFFERING) {
             if (mFragment != null) {
                 mFragment.setFadingEnabled(true);

@@ -122,12 +122,15 @@ class StartupActivity : FragmentActivity() {
 	}
 
 	/**
-	 * Force live TV onto server-side HEVC transcoding at 8 Mbps.
-	 * Re-applied on every launch so a accidental settings change cannot stick.
+	 * Kiosk live-TV defaults: allow DirectPlay and keep a high bitrate ceiling so
+	 * HD live streams are not forced into a slow server-side transcode
+	 * (ContainerBitrateExceedsLimit). Re-applied on every launch.
 	 */
 	private fun applyKioskPlaybackDefaults() {
-		userPreferences[UserPreferences.liveTvDirectPlayEnabled] = false
-		userPreferences[UserPreferences.maxBitrate] = "8"
+		userPreferences[UserPreferences.liveTvDirectPlayEnabled] = true
+		// "100" is the app default (~100 Mbps). The previous "8" Mbps cap forced
+		// every HD channel through ffmpeg and made zapping take ~20 seconds.
+		userPreferences[UserPreferences.maxBitrate] = "100"
 	}
 
 	override fun onResume() {
