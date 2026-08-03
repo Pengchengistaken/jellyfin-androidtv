@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -99,6 +97,12 @@ class SimpleLiveTvFragment : Fragment() {
 	override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
 		super.onViewCreated(view, savedInstanceState)
 		viewModel.loadChannels()
+
+		viewLifecycleOwner.lifecycleScope.launch {
+			viewModel.playRequests.collect { channel ->
+				playbackHelper.retrieveAndPlay(channel.id, false, requireContext())
+			}
+		}
 	}
 
 	override fun onResume() {
@@ -110,29 +114,44 @@ class SimpleLiveTvFragment : Fragment() {
 	}
 
 	/**
-	 * Long-press MENU (~3s) opens the hidden settings dialog for maintenance.
-	 * Forwarded from [org.jellyfin.androidtv.ui.browsing.MainActivity].
+	 * D-pad navigation + long-press MENU (~3s) for hidden settings.
+	 * Forwarded from [org.jellyfin.androidtv.ui.browsing.MainActivity] so keys
+	 * still work after returning from the video player (Compose may not have focus).
 	 */
 	fun handleKeyEvent(keyCode: Int, event: KeyEvent?): Boolean {
-		if (keyCode != KeyEvent.KEYCODE_MENU && keyCode != KeyEvent.KEYCODE_INFO) return false
-		when (event?.action) {
-			KeyEvent.ACTION_DOWN -> {
-				if (event.repeatCount == 0 && menuLongPressJob == null) {
-					menuLongPressJob = viewLifecycleOwner.lifecycleScope.launch {
-						delay(MENU_LONG_PRESS_MS)
-						settingsViewModel.show()
-						menuLongPressJob = null
+		// Only handle list keys while this screen is actually in front.
+		if (!isResumed) return false
+
+		if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_INFO) {
+			when (event?.action) {
+				KeyEvent.ACTION_DOWN -> {
+					if (event.repeatCount == 0 && menuLongPressJob == null) {
+						menuLongPressJob = viewLifecycleOwner.lifecycleScope.launch {
+							delay(MENU_LONG_PRESS_MS)
+							settingsViewModel.show()
+							menuLongPressJob = null
+						}
 					}
+					return true
 				}
-				return true
+				KeyEvent.ACTION_UP -> {
+					menuLongPressJob?.cancel()
+					menuLongPressJob = null
+					return true
+				}
 			}
-			KeyEvent.ACTION_UP -> {
-				menuLongPressJob?.cancel()
-				menuLongPressJob = null
-				return true
-			}
+			return false
 		}
-		return false
+
+		if (event?.action != KeyEvent.ACTION_DOWN) return false
+		if (event.repeatCount > 0) return true
+
+		return when (keyCode) {
+			KeyEvent.KEYCODE_DPAD_UP -> viewModel.moveFocus(-1)
+			KeyEvent.KEYCODE_DPAD_DOWN -> viewModel.moveFocus(1)
+			KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> viewModel.confirmFocused()
+			else -> false
+		}
 	}
 
 	companion object {
@@ -241,8 +260,8 @@ private fun SimpleLiveTvScreen(
 
 				ChannelList(
 					channels = state.channels,
+					viewModel = viewModel,
 					onPlayChannel = onPlayChannel,
-					findByNumber = { number -> viewModel.findChannelByNumber(state.channels, number) },
 				)
 			}
 		}
@@ -252,18 +271,57 @@ private fun SimpleLiveTvScreen(
 @Composable
 private fun ChannelList(
 	channels: List<BaseItemDto>,
+	viewModel: SimpleLiveTvViewModel,
 	onPlayChannel: (BaseItemDto) -> Unit,
-	findByNumber: (String) -> BaseItemDto?,
 ) {
 	val listState = rememberLazyListState()
-	val focusRequester = remember { FocusRequester() }
-	var focusedIndex by remember { mutableIntStateOf(0) }
+	val listFocusRequester = remember { FocusRequester() }
+	val focusedIndex by viewModel.focusedIndex.collectAsState()
 	var numberBuffer by remember { mutableStateOf("") }
 	val scope = rememberCoroutineScope()
 	var numberClearJob by remember { mutableStateOf<Job?>(null) }
 
-	LaunchedEffect(Unit) {
-		focusRequester.requestFocus()
+	// Only scroll when the highlight would leave the visible window.
+	// Otherwise the cursor moves down the screen (1st → 2nd → 3rd → 4th…);
+	// scrolling starts once it reaches the last fully visible row — same idea as up.
+	LaunchedEffect(focusedIndex, channels) {
+		if (channels.isEmpty()) return@LaunchedEffect
+		val target = focusedIndex.coerceIn(0, channels.lastIndex)
+
+		val layoutInfo = listState.layoutInfo
+		val visible = layoutInfo.visibleItemsInfo
+		if (visible.isEmpty()) {
+			listState.scrollToItem(target)
+			return@LaunchedEffect
+		}
+
+		val viewportStart = layoutInfo.viewportStartOffset
+		val viewportEnd = layoutInfo.viewportEndOffset
+
+		// Rows that are fully on screen (not clipped at the top/bottom edge).
+		val fullyVisible = visible.filter { item ->
+			item.offset >= viewportStart && item.offset + item.size <= viewportEnd
+		}
+		val firstFully = fullyVisible.firstOrNull()?.index ?: visible.first().index
+		val lastFully = fullyVisible.lastOrNull()?.index ?: visible.last().index
+		val windowSize = (lastFully - firstFully + 1).coerceAtLeast(1)
+
+		when {
+			target < firstFully -> {
+				// Keep highlight near the top of the viewport.
+				listState.scrollToItem(target)
+			}
+			target > lastFully -> {
+				// Keep highlight near the bottom: scroll so [target] is the last
+				// fully visible row (e.g. 4th slot when 4 rows fit).
+				val topIndex = (target - windowSize + 1).coerceAtLeast(0)
+				listState.scrollToItem(topIndex)
+			}
+		}
+	}
+
+	LaunchedEffect(channels) {
+		listFocusRequester.requestFocus()
 	}
 
 	fun appendDigit(digit: Char) {
@@ -271,13 +329,12 @@ private fun ChannelList(
 		numberClearJob?.cancel()
 		numberClearJob = scope.launch {
 			delay(NUMBER_ENTRY_TIMEOUT_MS)
-			val channel = findByNumber(numberBuffer)
+			val channel = viewModel.findChannelByNumber(channels, numberBuffer)
 			numberBuffer = ""
 			if (channel != null) {
 				val index = channels.indexOfFirst { it.id == channel.id }
 				if (index >= 0) {
-					focusedIndex = index
-					listState.animateScrollToItem(index)
+					viewModel.setFocusedIndex(index)
 					onPlayChannel(channel)
 				}
 			}
@@ -288,28 +345,32 @@ private fun ChannelList(
 		modifier = Modifier
 			.fillMaxSize()
 			.background(colorResource(R.color.not_quite_black))
+			.focusRequester(listFocusRequester)
+			.focusable()
 			.onPreviewKeyEvent { event ->
-				// Number pad channel entry
-				if (event.type == KeyEventType.KeyDown) {
-					val digit = when (event.key) {
-						Key.Zero, Key.NumPad0 -> '0'
-						Key.One, Key.NumPad1 -> '1'
-						Key.Two, Key.NumPad2 -> '2'
-						Key.Three, Key.NumPad3 -> '3'
-						Key.Four, Key.NumPad4 -> '4'
-						Key.Five, Key.NumPad5 -> '5'
-						Key.Six, Key.NumPad6 -> '6'
-						Key.Seven, Key.NumPad7 -> '7'
-						Key.Eight, Key.NumPad8 -> '8'
-						Key.Nine, Key.NumPad9 -> '9'
-						else -> null
-					}
-					if (digit != null) {
-						appendDigit(digit)
-						return@onPreviewKeyEvent true
-					}
+				if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+
+				val digit = when (event.key) {
+					Key.Zero, Key.NumPad0 -> '0'
+					Key.One, Key.NumPad1 -> '1'
+					Key.Two, Key.NumPad2 -> '2'
+					Key.Three, Key.NumPad3 -> '3'
+					Key.Four, Key.NumPad4 -> '4'
+					Key.Five, Key.NumPad5 -> '5'
+					Key.Six, Key.NumPad6 -> '6'
+					Key.Seven, Key.NumPad7 -> '7'
+					Key.Eight, Key.NumPad8 -> '8'
+					Key.Nine, Key.NumPad9 -> '9'
+					else -> null
 				}
-				false
+				if (digit != null) {
+					appendDigit(digit)
+					true
+				} else {
+					// D-pad / Enter are handled in Fragment.handleKeyEvent so we
+					// don't double-move the highlight.
+					false
+				}
 			},
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
@@ -331,9 +392,6 @@ private fun ChannelList(
 					ChannelRow(
 						channel = channel,
 						selected = index == focusedIndex,
-						focusRequester = if (index == 0) focusRequester else null,
-						onFocused = { focusedIndex = index },
-						onClick = { onPlayChannel(channel) },
 					)
 				}
 			}
@@ -362,9 +420,6 @@ private fun ChannelList(
 private fun ChannelRow(
 	channel: BaseItemDto,
 	selected: Boolean,
-	focusRequester: FocusRequester? = null,
-	onFocused: () -> Unit,
-	onClick: () -> Unit,
 ) {
 	val shape = RoundedCornerShape(12.dp)
 	val borderColor = if (selected) Color(0xFF4FC3F7) else Color.Transparent
@@ -374,22 +429,9 @@ private fun ChannelRow(
 		modifier = Modifier
 			.fillMaxWidth()
 			.height(ROW_HEIGHT)
-			.then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
 			.clip(shape)
 			.background(background)
 			.border(4.dp, borderColor, shape)
-			.focusable()
-			.onFocusChanged { if (it.isFocused) onFocused() }
-			.onPreviewKeyEvent { event ->
-				if (event.type == KeyEventType.KeyDown &&
-					(event.key == Key.Enter || event.key == Key.DirectionCenter)
-				) {
-					onClick()
-					true
-				} else {
-					false
-				}
-			}
 			.padding(horizontal = 24.dp, vertical = 12.dp),
 		verticalAlignment = Alignment.CenterVertically,
 	) {
