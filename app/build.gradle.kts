@@ -17,6 +17,9 @@ android {
 		applicationId = namespace
 		versionName = project.getVersionName()
 		versionCode = getVersionCode(versionName!!)
+
+		// Kiosk / elderly-friendly live TV launcher mode
+		buildConfigField("boolean", "KIOSK_MODE", "true")
 	}
 
 	buildFeatures {
@@ -67,6 +70,11 @@ android {
 
 			buildConfigField("boolean", "DEVELOPMENT", "false")
 
+			// Never bake credentials into release builds — kiosk login must come from system properties
+			buildConfigField("String", "KIOSK_DEV_SERVER", "\"\"")
+			buildConfigField("String", "KIOSK_DEV_USER", "\"\"")
+			buildConfigField("String", "KIOSK_DEV_PASSWORD", "\"\"")
+
 			signingConfig = signingConfigs.findByName("release")
 		}
 
@@ -83,6 +91,17 @@ android {
 			resValue("string", "app_name", "@string/app_name_debug")
 
 			buildConfigField("boolean", "DEVELOPMENT", (defaultConfig.versionCode!! < 100).toString())
+
+			// Debug-only fallback for kiosk auto-login, used when the system properties are unset.
+			// Configure in local.properties: kiosk.server / kiosk.user / kiosk.password
+			fun kioskProperty(name: String) = project.getProperty(name)
+				.orEmpty()
+				.replace("\\", "\\\\")
+				.replace("\"", "\\\"")
+
+			buildConfigField("String", "KIOSK_DEV_SERVER", "\"${kioskProperty("kiosk.server")}\"")
+			buildConfigField("String", "KIOSK_DEV_USER", "\"${kioskProperty("kiosk.user")}\"")
+			buildConfigField("String", "KIOSK_DEV_PASSWORD", "\"${kioskProperty("kiosk.password")}\"")
 		}
 	}
 

@@ -98,12 +98,13 @@
             android:exported="true"
             android:initOrder="10" />
 
-        <!-- Authentication -->
+        <!-- Authentication / Home launcher -->
         <activity
             android:name=".ui.startup.StartupActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:noHistory="true"
+            android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -112,6 +113,13 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+
+            <!-- System home / boot launcher -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
             <meta-data

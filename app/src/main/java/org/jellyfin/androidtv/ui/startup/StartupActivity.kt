@@ -18,14 +18,18 @@ import androidx.lifecycle.lifecycleScope
 import androidx.work.WorkManager
 import androidx.work.await
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jellyfin.androidtv.BuildConfig
 import org.jellyfin.androidtv.R
 import org.jellyfin.androidtv.auth.repository.SessionRepository
 import org.jellyfin.androidtv.auth.repository.SessionRepositoryState
@@ -33,18 +37,24 @@ import org.jellyfin.androidtv.auth.repository.UserRepository
 import org.jellyfin.androidtv.data.eventhandling.SocketHandler
 import org.jellyfin.androidtv.databinding.ActivityStartupBinding
 import org.jellyfin.androidtv.integration.LeanbackChannelWorker
+import org.jellyfin.androidtv.preference.UserPreferences
+import org.jellyfin.androidtv.provisioning.AutoLoginManager
+import org.jellyfin.androidtv.provisioning.AutoLoginResult
+import org.jellyfin.androidtv.provisioning.ProvisioningRepository
 import org.jellyfin.androidtv.ui.background.AppBackground
 import org.jellyfin.androidtv.ui.browsing.MainActivity
 import org.jellyfin.androidtv.ui.itemhandling.ItemLauncher
 import org.jellyfin.androidtv.ui.navigation.Destinations
 import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 import org.jellyfin.androidtv.ui.playback.MediaManager
+import org.jellyfin.androidtv.ui.startup.fragment.AutoLoginErrorFragment
 import org.jellyfin.androidtv.ui.startup.fragment.SelectServerFragment
 import org.jellyfin.androidtv.ui.startup.fragment.ServerFragment
 import org.jellyfin.androidtv.ui.startup.fragment.SplashFragment
 import org.jellyfin.androidtv.ui.startup.fragment.StartupToolbarFragment
 import org.jellyfin.androidtv.util.applyTheme
 import org.jellyfin.androidtv.util.createBundle
+import org.jellyfin.androidtv.util.waitForNetwork
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
@@ -52,12 +62,15 @@ import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.viewModel
 import timber.log.Timber
 import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
 
 class StartupActivity : FragmentActivity() {
 	companion object {
 		const val EXTRA_ITEM_ID = "ItemId"
 		const val EXTRA_ITEM_IS_USER_VIEW = "ItemIsUserView"
 		const val EXTRA_HIDE_SPLASH = "HideSplash"
+
+		private val AUTO_LOGIN_RETRY_DELAY = 15.seconds
 	}
 
 	private val startupViewModel: StartupViewModel by viewModel()
@@ -69,8 +82,12 @@ class StartupActivity : FragmentActivity() {
 	private val itemLauncher: ItemLauncher by inject()
 	private val workManager: WorkManager by inject()
 	private val socketListener: SocketHandler by inject()
+	private val provisioningRepository: ProvisioningRepository by inject()
+	private val autoLoginManager: AutoLoginManager by inject()
+	private val userPreferences: UserPreferences by inject()
 
 	private lateinit var binding: ActivityStartupBinding
+	private var autoLoginJob: Job? = null
 
 	private val networkPermissionsRequester = registerForActivityResult(
 		ActivityResultContracts.RequestMultiplePermissions()
@@ -98,8 +115,19 @@ class StartupActivity : FragmentActivity() {
 
 		if (!intent.getBooleanExtra(EXTRA_HIDE_SPLASH, false)) showSplash()
 
+		if (BuildConfig.KIOSK_MODE) applyKioskPlaybackDefaults()
+
 		// Ensure basic permissions
 		networkPermissionsRequester.launch(arrayOf(Manifest.permission.INTERNET, Manifest.permission.ACCESS_NETWORK_STATE))
+	}
+
+	/**
+	 * Force live TV onto server-side HEVC transcoding at 8 Mbps.
+	 * Re-applied on every launch so a accidental settings change cannot stick.
+	 */
+	private fun applyKioskPlaybackDefaults() {
+		userPreferences[UserPreferences.liveTvDirectPlayEnabled] = false
+		userPreferences[UserPreferences.maxBitrate] = "8"
 	}
 
 	override fun onResume() {
@@ -129,11 +157,51 @@ class StartupActivity : FragmentActivity() {
 				// Clear audio queue in case left over from last run
 				mediaManager.clearAudioQueue()
 
-				val server = startupViewModel.getLastServer()
-				if (server != null) showServer(server.id)
-				else showServerSelection()
+				if (BuildConfig.KIOSK_MODE) {
+					startKioskAutoLogin()
+				} else {
+					val server = startupViewModel.getLastServer()
+					if (server != null) showServer(server.id)
+					else showServerSelection()
+				}
 			}
 		}.launchIn(lifecycleScope)
+
+	private fun startKioskAutoLogin() {
+		if (autoLoginJob?.isActive == true) return
+
+		autoLoginJob = lifecycleScope.launch {
+			while (isActive) {
+				showSplash()
+
+				val config = provisioningRepository.loadConfig()
+				if (config == null) {
+					showAutoLoginError(getString(R.string.kiosk_login_error_config))
+					delay(AUTO_LOGIN_RETRY_DELAY)
+					continue
+				}
+
+				val networkOk = waitForNetwork(this@StartupActivity)
+				if (!networkOk) {
+					showAutoLoginError(getString(R.string.kiosk_login_error_network))
+					delay(AUTO_LOGIN_RETRY_DELAY)
+					continue
+				}
+
+				when (val result = autoLoginManager.login(config)) {
+					is AutoLoginResult.Success -> {
+						// Session observation above will call openNextActivity()
+						Timber.i("Kiosk auto-login succeeded, waiting for session")
+						return@launch
+					}
+					is AutoLoginResult.Failure -> {
+						showAutoLoginError(result.message)
+						delay(AUTO_LOGIN_RETRY_DELAY)
+					}
+				}
+			}
+		}
+	}
 
 	private suspend fun openNextActivity() {
 		val itemId = when {
@@ -175,6 +243,8 @@ class StartupActivity : FragmentActivity() {
 			}.getOrNull()
 			// Other item is requested
 			itemId != null -> Destinations.itemDetails(itemId)
+			// Kiosk: always land on the simple live TV page
+			BuildConfig.KIOSK_MODE -> Destinations.simpleLiveTv
 			// No destination requested, use default
 			else -> null
 		}
@@ -196,6 +266,12 @@ class StartupActivity : FragmentActivity() {
 
 		supportFragmentManager.commit {
 			replace<SplashFragment>(R.id.content_view)
+		}
+	}
+
+	private fun showAutoLoginError(message: String) {
+		supportFragmentManager.commit {
+			replace(R.id.content_view, AutoLoginErrorFragment.create(message))
 		}
 	}
 

@@ -67,5 +67,11 @@ class SystemPreferences(context: Context) : SharedPreferenceStore(
 		 * Whether to disable the "UI mode" warning that shows when using the app on non TV devices.
 		 */
 		val disableUiModeWarning = booleanPreference("disable_ui_mode_warning", false)
+
+		/**
+		 * Kiosk mode: automatically start playing the last live TV channel on launch.
+		 * Default can be overridden by the `persist.sys.jellyfin.autoplay` system property.
+		 */
+		val kioskAutoPlayLastChannel = booleanPreference("kiosk_auto_play_last_channel", true)
 	}
 }

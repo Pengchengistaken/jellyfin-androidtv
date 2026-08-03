@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import org.jellyfin.androidtv.BuildConfig
 import org.jellyfin.androidtv.auth.repository.SessionRepository
 import org.jellyfin.androidtv.auth.repository.UserRepository
 import org.jellyfin.androidtv.integration.LeanbackChannelWorker
@@ -25,6 +26,7 @@ import org.jellyfin.androidtv.ui.background.AppBackground
 import org.jellyfin.androidtv.ui.base.JellyfinTheme
 import org.jellyfin.androidtv.ui.base.ProvideLocalInteractionTracker
 import org.jellyfin.androidtv.ui.composable.compat.AppNavigationHost
+import org.jellyfin.androidtv.ui.kiosk.SimpleLiveTvFragment
 import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 import org.jellyfin.androidtv.ui.screensaver.InAppScreensaver
 import org.jellyfin.androidtv.ui.settings.compat.MainActivitySettings
@@ -50,9 +52,17 @@ class MainActivity : FragmentActivity() {
 
 		interactionTrackerViewModel.keepScreenOn.flowWithLifecycle(lifecycle, Lifecycle.State.RESUMED)
 			.onEach { keepScreenOn ->
-				if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-				else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+				if (keepScreenOn || BuildConfig.KIOSK_MODE) {
+					window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+				} else {
+					window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+				}
 			}.launchIn(lifecycleScope)
+
+		// Kiosk: always keep screen on while the app is the home launcher
+		if (BuildConfig.KIOSK_MODE) {
+			window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+		}
 
 		if (savedInstanceState == null && navigationRepository.canGoBack) navigationRepository.reset(clearHistory = true)
 
@@ -71,7 +81,10 @@ class MainActivity : FragmentActivity() {
 					AppNavigationHost(
 						navigationRepository = navigationRepository,
 					)
-					InAppScreensaver()
+					// No in-app screensaver in kiosk mode — elderly users should not see a blank screen
+					if (!BuildConfig.KIOSK_MODE) {
+						InAppScreensaver()
+					}
 					MainActivitySettings()
 				}
 			}
@@ -110,15 +123,20 @@ class MainActivity : FragmentActivity() {
 
 		workManager.enqueue(OneTimeWorkRequestBuilder<LeanbackChannelWorker>().build())
 
-		lifecycleScope.launch(Dispatchers.IO) {
-			Timber.i("MainActivity stopped")
-			sessionRepository.restoreSession(destroyOnly = true)
+		// In kiosk / HOME launcher mode, destroying the session on every stop causes
+		// a visible re-auth flash when the user presses HOME and returns. Skip it.
+		if (!BuildConfig.KIOSK_MODE) {
+			lifecycleScope.launch(Dispatchers.IO) {
+				Timber.i("MainActivity stopped")
+				sessionRepository.restoreSession(destroyOnly = true)
+			}
 		}
 	}
 
 	// Forward key events to fragments
 
 	private fun Fragment.onKeyEvent(keyCode: Int, event: KeyEvent?): Boolean {
+		if (this is SimpleLiveTvFragment && handleKeyEvent(keyCode, event)) return true
 		var result = childFragmentManager.fragments.any { it.onKeyEvent(keyCode, event) }
 		if (!result && this is View.OnKeyListener) result = onKey(currentFocus, keyCode, event)
 		return result

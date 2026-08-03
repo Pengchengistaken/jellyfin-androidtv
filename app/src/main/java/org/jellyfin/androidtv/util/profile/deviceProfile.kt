@@ -2,6 +2,7 @@ package org.jellyfin.androidtv.util.profile
 
 import android.content.Context
 import androidx.media3.common.MimeTypes
+import org.jellyfin.androidtv.BuildConfig
 import org.jellyfin.androidtv.constant.Codec
 import org.jellyfin.androidtv.preference.UserPreferences
 import org.jellyfin.androidtv.preference.constant.AudioBehavior
@@ -142,11 +143,14 @@ fun createDeviceProfile(
 	maxStreamingBitrate = maxBitrate
 
 	/// Transcoding profiles
-	// Video
-	val hlsVideoCodecs = listOfNotNull(
-		if (supportsHevc) Codec.Video.HEVC else null,
-		Codec.Video.H264
-	).toTypedArray()
+	// Video — kiosk forces HEVC-only transcoding when the device can decode it.
+	val hlsVideoCodecs = when {
+		BuildConfig.KIOSK_MODE && supportsHevc -> arrayOf(Codec.Video.HEVC)
+		else -> listOfNotNull(
+			if (supportsHevc) Codec.Video.HEVC else null,
+			Codec.Video.H264,
+		).toTypedArray()
+	}
 
 	transcodingProfile {
 		type = DlnaProfileType.VIDEO
