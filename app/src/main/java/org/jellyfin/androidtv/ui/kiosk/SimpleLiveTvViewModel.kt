@@ -66,8 +66,18 @@ class SimpleLiveTvViewModel(
 					).content.items
 				}
 			}.fold(
-				onSuccess = { channels ->
-					Timber.i("Loaded %d live TV channels", channels.size)
+				onSuccess = { rawChannels ->
+					val channels = LiveTvChannelFilters.filterRedundant4kChannels(rawChannels)
+					val removed = rawChannels.size - channels.size
+					if (removed > 0) {
+						Timber.i(
+							"Loaded %d live TV channels (filtered %d redundant 4K)",
+							channels.size,
+							removed,
+						)
+					} else {
+						Timber.i("Loaded %d live TV channels", channels.size)
+					}
 					val preferred = lastChannelId?.let { id ->
 						channels.indexOfFirst { it.id == id }.takeIf { it >= 0 }
 					} ?: _focusedIndex.value.coerceIn(0, (channels.size - 1).coerceAtLeast(0))

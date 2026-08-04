@@ -70,6 +70,9 @@ import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
 import org.koin.compose.koinInject
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
 /**
  * Elderly-friendly Live TV channel list: large type, big focus ring,
  * number-pad channel jumping, and one-shot auto-play of the last channel.
@@ -347,6 +350,8 @@ private fun ChannelList(
 		}
 	}
 
+	val localIp = remember { getLocalIpv4Address() }
+
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
@@ -380,13 +385,25 @@ private fun ChannelList(
 			},
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
-			Text(
-				text = stringResource(R.string.kiosk_live_tv_title),
-				fontSize = 40.sp,
-				fontWeight = FontWeight.Bold,
-				color = Color.White,
+			Row(
+				verticalAlignment = Alignment.CenterVertically,
 				modifier = Modifier.padding(horizontal = 48.dp, vertical = 24.dp),
-			)
+			) {
+				Text(
+					text = stringResource(R.string.kiosk_live_tv_title),
+					fontSize = 40.sp,
+					fontWeight = FontWeight.Bold,
+					color = Color.White,
+				)
+				if (!localIp.isNullOrBlank()) {
+					Text(
+						text = "  $localIp",
+						fontSize = 28.sp,
+						fontWeight = FontWeight.Normal,
+						color = Color.White.copy(alpha = 0.7f),
+					)
+				}
+			}
 
 			LazyColumn(
 				state = listState,
@@ -495,6 +512,20 @@ private fun ChannelRow(
 				)
 			}
 		}
+	}
+}
+
+private fun getLocalIpv4Address(): String? {
+	return try {
+		NetworkInterface.getNetworkInterfaces()?.toList()
+			?.asSequence()
+			?.filter { it.isUp && !it.isLoopback }
+			?.flatMap { it.inetAddresses.toList().asSequence() }
+			?.filterIsInstance<Inet4Address>()
+			?.firstOrNull { !it.isLoopbackAddress }
+			?.hostAddress
+	} catch (_: Exception) {
+		null
 	}
 }
 
