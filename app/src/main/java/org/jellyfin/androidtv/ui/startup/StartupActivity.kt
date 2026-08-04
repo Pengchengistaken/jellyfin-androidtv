@@ -44,6 +44,7 @@ import org.jellyfin.androidtv.provisioning.ProvisioningRepository
 import org.jellyfin.androidtv.ui.background.AppBackground
 import org.jellyfin.androidtv.ui.browsing.MainActivity
 import org.jellyfin.androidtv.ui.itemhandling.ItemLauncher
+import org.jellyfin.androidtv.ui.kiosk.KioskProblem
 import org.jellyfin.androidtv.ui.navigation.Destinations
 import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 import org.jellyfin.androidtv.ui.playback.MediaManager
@@ -54,6 +55,7 @@ import org.jellyfin.androidtv.ui.startup.fragment.SplashFragment
 import org.jellyfin.androidtv.ui.startup.fragment.StartupToolbarFragment
 import org.jellyfin.androidtv.util.applyTheme
 import org.jellyfin.androidtv.util.createBundle
+import org.jellyfin.androidtv.util.isNetworkAvailable
 import org.jellyfin.androidtv.util.waitForNetwork
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
@@ -70,7 +72,7 @@ class StartupActivity : FragmentActivity() {
 		const val EXTRA_ITEM_IS_USER_VIEW = "ItemIsUserView"
 		const val EXTRA_HIDE_SPLASH = "HideSplash"
 
-		private val AUTO_LOGIN_RETRY_DELAY = 15.seconds
+		private val AUTO_LOGIN_RETRY_DELAY = 5.seconds
 	}
 
 	private val startupViewModel: StartupViewModel by viewModel()
@@ -174,22 +176,36 @@ class StartupActivity : FragmentActivity() {
 		if (autoLoginJob?.isActive == true) return
 
 		autoLoginJob = lifecycleScope.launch {
-			while (isActive) {
-				showSplash()
+			// The splash is only shown while the first attempt is running. Later
+			// retries keep the picture of the fault on screen instead of flashing
+			// back and forth every few seconds.
+			var firstAttempt = true
 
+			while (isActive) {
 				val config = provisioningRepository.loadConfig()
 				if (config == null) {
-					showAutoLoginError(getString(R.string.kiosk_login_error_config))
+					showAutoLoginProblem(KioskProblem.NOT_CONFIGURED)
+					firstAttempt = false
 					delay(AUTO_LOGIN_RETRY_DELAY)
 					continue
 				}
 
-				val networkOk = waitForNetwork(this@StartupActivity)
-				if (!networkOk) {
-					showAutoLoginError(getString(R.string.kiosk_login_error_network))
+				// Booting without a cable/Wi-Fi is the common case, so tell the
+				// viewer right away rather than after the network wait times out.
+				if (!isNetworkAvailable(this@StartupActivity)) {
+					showAutoLoginProblem(KioskProblem.NO_NETWORK)
+				} else if (firstAttempt) {
+					showSplash()
+				}
+
+				if (!waitForNetwork(this@StartupActivity)) {
+					showAutoLoginProblem(KioskProblem.NO_NETWORK)
+					firstAttempt = false
 					delay(AUTO_LOGIN_RETRY_DELAY)
 					continue
 				}
+
+				if (firstAttempt) showSplash()
 
 				when (val result = autoLoginManager.login(config)) {
 					is AutoLoginResult.Success -> {
@@ -198,7 +214,8 @@ class StartupActivity : FragmentActivity() {
 						return@launch
 					}
 					is AutoLoginResult.Failure -> {
-						showAutoLoginError(result.message)
+						showAutoLoginProblem(KioskProblem.SERVER_UNAVAILABLE, result.message)
+						firstAttempt = false
 						delay(AUTO_LOGIN_RETRY_DELAY)
 					}
 				}
@@ -272,9 +289,13 @@ class StartupActivity : FragmentActivity() {
 		}
 	}
 
-	private fun showAutoLoginError(message: String) {
+	private fun showAutoLoginProblem(problem: KioskProblem, detail: String? = null) {
+		// Re-committing the same fragment would restart the blink animation.
+		val current = supportFragmentManager.findFragmentById(R.id.content_view)
+		if (current is AutoLoginErrorFragment && current.problem == problem) return
+
 		supportFragmentManager.commit {
-			replace(R.id.content_view, AutoLoginErrorFragment.create(message))
+			replace(R.id.content_view, AutoLoginErrorFragment.create(problem, detail))
 		}
 	}
 

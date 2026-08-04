@@ -43,6 +43,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +64,7 @@ import org.jellyfin.androidtv.ui.settings.compat.SettingsViewModel
 import org.jellyfin.androidtv.util.PlaybackHelper
 import org.jellyfin.androidtv.util.apiclient.getUrl
 import org.jellyfin.androidtv.util.apiclient.itemImages
+import org.jellyfin.androidtv.util.isNetworkAvailable
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.ImageType
@@ -223,28 +225,13 @@ private fun SimpleLiveTvScreen(
 			}
 
 			is SimpleLiveTvUiState.Error -> {
-				Box(
-					modifier = Modifier
-						.fillMaxSize()
-						.background(colorResource(R.color.not_quite_black))
-						.padding(48.dp),
-					contentAlignment = Alignment.Center,
-				) {
-					Column(horizontalAlignment = Alignment.CenterHorizontally) {
-						Text(
-							text = stringResource(R.string.kiosk_channels_error),
-							fontSize = 36.sp,
-							fontWeight = FontWeight.Bold,
-							color = Color.White,
-						)
-						Text(
-							text = state.message,
-							fontSize = 24.sp,
-							color = Color.LightGray,
-							modifier = Modifier.padding(top = 16.dp),
-						)
-					}
+				val context = LocalContext.current
+				val problem = remember(state) {
+					if (isNetworkAvailable(context)) KioskProblem.SERVER_UNAVAILABLE
+					else KioskProblem.NO_NETWORK
 				}
+
+				KioskProblemScreen(problem = problem, detail = state.message)
 			}
 
 			is SimpleLiveTvUiState.Ready -> {

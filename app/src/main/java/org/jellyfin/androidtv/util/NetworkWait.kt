@@ -67,6 +67,13 @@ suspend fun waitForNetwork(
 	return available
 }
 
+/** Whether the device currently has an internet-capable network. */
+fun isNetworkAvailable(context: Context): Boolean {
+	val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+		?: return false
+	return isNetworkAvailable(connectivityManager)
+}
+
 private fun isNetworkAvailable(connectivityManager: ConnectivityManager): Boolean {
 	val network = connectivityManager.activeNetwork ?: return false
 	val caps = connectivityManager.getNetworkCapabilities(network) ?: return false

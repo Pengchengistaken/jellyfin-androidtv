@@ -72,6 +72,23 @@ class LiveTvChannelFiltersTests : FunSpec({
 			"深圳卫视高清",
 		)
 	}
+
+	test("applyKioskChannelOrder filters redundant 4K then pins") {
+		val channels = listOf(
+			channel("广东体育高清"),
+			channel("深圳卫视高清"),
+			channel("深圳卫视 4K"),
+			channel("广东珠江", number = "53"),
+			channel("广东4K 4K", number = "115"),
+		)
+
+		LiveTvChannelFilters.applyKioskChannelOrder(channels).map { it.name } shouldContainExactly listOf(
+			"广东珠江",
+			"广东4K 4K",
+			"广东体育高清",
+			"深圳卫视高清",
+		)
+	}
 })
 
 private fun channel(name: String, number: String? = null) = BaseItemDto(

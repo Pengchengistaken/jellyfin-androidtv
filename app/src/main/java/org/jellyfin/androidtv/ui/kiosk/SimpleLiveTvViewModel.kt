@@ -3,6 +3,8 @@ package org.jellyfin.androidtv.ui.kiosk
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -41,6 +43,8 @@ class SimpleLiveTvViewModel(
 	private val _playRequests = MutableSharedFlow<BaseItemDto>(extraBufferCapacity = 1)
 	val playRequests: SharedFlow<BaseItemDto> = _playRequests.asSharedFlow()
 
+	private var retryJob: Job? = null
+
 	val autoPlayEnabled: Boolean
 		get() = systemPreferences[SystemPreferences.kioskAutoPlayLastChannel]
 
@@ -54,9 +58,14 @@ class SimpleLiveTvViewModel(
 		kioskSessionState.hasAutoPlayed = true
 	}
 
-	fun loadChannels() {
+	fun loadChannels() = load(showLoading = true)
+
+	private fun load(showLoading: Boolean) {
+		retryJob?.cancel()
+		retryJob = null
+
 		viewModelScope.launch {
-			_uiState.value = SimpleLiveTvUiState.Loading
+			if (showLoading) _uiState.value = SimpleLiveTvUiState.Loading
 			runCatching {
 				withContext(Dispatchers.IO) {
 					api.liveTvApi.getLiveTvChannels(
@@ -67,9 +76,7 @@ class SimpleLiveTvViewModel(
 				}
 			}.fold(
 				onSuccess = { rawChannels ->
-					val channels = LiveTvChannelFilters.pinPreferredChannels(
-						LiveTvChannelFilters.filterRedundant4kChannels(rawChannels),
-					)
+					val channels = LiveTvChannelFilters.applyKioskChannelOrder(rawChannels)
 					val removed = rawChannels.size - channels.size
 					if (removed > 0) {
 						Timber.i(
@@ -89,8 +96,22 @@ class SimpleLiveTvViewModel(
 				onFailure = { error ->
 					Timber.e(error, "Failed to load live TV channels")
 					_uiState.value = SimpleLiveTvUiState.Error(error.message ?: "Unknown error")
+					scheduleRetry()
 				},
 			)
+		}
+	}
+
+	/**
+	 * Nobody is going to press a button on the error screen, so recover on our
+	 * own once the network or the server comes back. The reload is silent to
+	 * keep the fault picture on screen instead of flashing the loading state.
+	 */
+	private fun scheduleRetry() {
+		retryJob = viewModelScope.launch {
+			delay(RETRY_DELAY_MS)
+			retryJob = null
+			load(showLoading = false)
 		}
 	}
 
@@ -130,5 +151,9 @@ class SimpleLiveTvViewModel(
 
 		val index = trimmed.toIntOrNull()?.minus(1) ?: return null
 		return channels.getOrNull(index)
+	}
+
+	companion object {
+		private const val RETRY_DELAY_MS = 5_000L
 	}
 }

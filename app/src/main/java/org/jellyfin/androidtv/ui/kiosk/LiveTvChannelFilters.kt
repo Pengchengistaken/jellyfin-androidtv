@@ -67,6 +67,13 @@ object LiveTvChannelFilters {
 	}
 
 	/**
+	 * Kiosk channel list presentation: drop redundant 4K siblings, then pin
+	 * preferred stations. Keep playback zapping on this same order.
+	 */
+	fun applyKioskChannelOrder(channels: List<BaseItemDto>): List<BaseItemDto> =
+		pinPreferredChannels(filterRedundant4kChannels(channels))
+
+	/**
 	 * Move preferred kiosk stations to the front of the list, preserving
 	 * [PINNED_CHANNELS] order among themselves and relative order of the rest.
 	 */

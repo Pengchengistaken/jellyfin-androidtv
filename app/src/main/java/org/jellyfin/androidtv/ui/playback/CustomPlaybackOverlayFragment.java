@@ -54,6 +54,7 @@ import org.jellyfin.androidtv.ui.ProgramGridCell;
 import org.jellyfin.androidtv.ui.ScrollViewListener;
 import org.jellyfin.androidtv.ui.itemhandling.ChapterItemInfoBaseRowItem;
 import org.jellyfin.androidtv.ui.itemhandling.ItemRowAdapter;
+import org.jellyfin.androidtv.ui.kiosk.LiveTvChannelFilters;
 import org.jellyfin.androidtv.ui.livetv.LiveTvGuide;
 import org.jellyfin.androidtv.ui.livetv.LiveTvGuideFragment;
 import org.jellyfin.androidtv.ui.livetv.LiveTvGuideFragmentHelperKt;
@@ -657,22 +658,29 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
      * actual tune is debounced so we don't start overlapping playback sessions.
      */
     private void switchToAdjacentChannel(int offset) {
-        List<BaseItemDto> channels = TvManager.getAllChannels();
-        if (channels == null || channels.isEmpty()) {
+        List<BaseItemDto> rawChannels = TvManager.getAllChannels();
+        if (rawChannels == null || rawChannels.isEmpty()) {
             // Channels are still loading (see prepareChannelAdapter), swallow the key press
             TvManager.loadAllChannels(this, response -> null);
             return;
         }
 
+        // Kiosk list applies pin + 4K filter; zapping must walk that same order
+        // so D-pad down from 广东珠江 lands on 广东4K, not SortName's next channel.
+        List<BaseItemDto> channels = BuildConfig.KIOSK_MODE
+                ? LiveTvChannelFilters.INSTANCE.applyKioskChannelOrder(rawChannels)
+                : rawChannels;
+        if (channels.isEmpty()) return;
+
         int index = mZapChannelIndex;
-        if (index < 0) {
+        if (index < 0 || index >= channels.size()) {
             BaseItemDto current = playbackControllerContainer.getValue().getPlaybackController().getCurrentlyPlayingItem();
             if (current == null) return;
 
-            index = TvManager.getAllChannelsIndex(current.getId());
+            index = indexOfChannel(channels, current.getId());
             if (index < 0) {
                 UUID last = TvManager.getLastLiveTvChannel();
-                index = last != null ? TvManager.getAllChannelsIndex(last) : -1;
+                index = last != null ? indexOfChannel(channels, last) : -1;
             }
         }
         if (index < 0) return;
@@ -683,6 +691,13 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
 
         mHandler.removeCallbacks(mZapTuneRunnable);
         mHandler.postDelayed(mZapTuneRunnable, ZAP_DEBOUNCE_MS);
+    }
+
+    private static int indexOfChannel(List<BaseItemDto> channels, UUID id) {
+        for (int i = 0; i < channels.size(); i++) {
+            if (channels.get(i).getId().equals(id)) return i;
+        }
+        return -1;
     }
 
     private void commitPendingZap() {
