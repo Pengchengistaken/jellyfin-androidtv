@@ -74,6 +74,20 @@ requests! If you have a larger feature in mind please open an issue so we can di
   <em>上下键移动焦点，蓝框表示当前选中；有台标时一并显示</em>
 </p>
 
+开机若出问题，用「电视 → 路由器 → 影视服务器」图示标红断点，方便家里人一眼看懂：
+
+<p align="center">
+  <img src="docs/kiosk/03-no-network.png" alt="开机无网络" width="720"/>
+  <br/>
+  <em>电视没有连上网络：第一段线断了，请检查网线或路由器</em>
+</p>
+
+<p align="center">
+  <img src="docs/kiosk/04-server-unavailable.png" alt="连不上服务器" width="720"/>
+  <br/>
+  <em>网络通，但连不上影视服务器：请联系家人排查服务器</em>
+</p>
+
 ### 老人家怎么操作
 
 准备一台常见的简易遥控器即可（方向键 + 确认 + 返回 + 数字键更佳），不必使用复杂智能遥控器。
