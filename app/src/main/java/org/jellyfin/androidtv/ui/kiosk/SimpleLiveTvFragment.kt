@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -57,13 +58,18 @@ import kotlinx.coroutines.launch
 import org.jellyfin.androidtv.R
 import org.jellyfin.androidtv.ui.base.JellyfinTheme
 import org.jellyfin.androidtv.ui.base.Text
+import org.jellyfin.androidtv.ui.composable.AsyncImage
 import org.jellyfin.androidtv.ui.settings.compat.SettingsViewModel
 import org.jellyfin.androidtv.util.PlaybackHelper
+import org.jellyfin.androidtv.util.apiclient.getUrl
+import org.jellyfin.androidtv.util.apiclient.itemImages
+import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemDto
+import org.jellyfin.sdk.model.api.ImageType
 import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
-
+import org.koin.compose.koinInject
 /**
  * Elderly-friendly Live TV channel list: large type, big focus ring,
  * number-pad channel jumping, and one-shot auto-play of the last channel.
@@ -421,6 +427,12 @@ private fun ChannelRow(
 	channel: BaseItemDto,
 	selected: Boolean,
 ) {
+	val api = koinInject<ApiClient>()
+	val primaryImage = channel.itemImages[ImageType.PRIMARY]
+	val imageUrl = remember(channel.id, primaryImage?.tag) {
+		primaryImage?.getUrl(api, maxHeight = LOGO_SIZE_PX)
+	}
+
 	val shape = RoundedCornerShape(12.dp)
 	val borderColor = if (selected) Color(0xFF4FC3F7) else Color.Transparent
 	val background = if (selected) Color(0xFF1E3A5F) else Color(0xFF1A1A1A)
@@ -434,6 +446,7 @@ private fun ChannelRow(
 			.border(4.dp, borderColor, shape)
 			.padding(horizontal = 24.dp, vertical = 12.dp),
 		verticalAlignment = Alignment.CenterVertically,
+		horizontalArrangement = Arrangement.spacedBy(20.dp),
 	) {
 		Text(
 			text = channel.number?.takeIf { it.isNotBlank() } ?: "—",
@@ -442,6 +455,25 @@ private fun ChannelRow(
 			color = Color(0xFF4FC3F7),
 			modifier = Modifier.width(96.dp),
 		)
+
+		// Fixed-size slot so rows with/without logos stay aligned.
+		Box(
+			modifier = Modifier
+				.size(LOGO_SIZE)
+				.clip(RoundedCornerShape(8.dp))
+				.background(Color(0xFF0D0D0D)),
+			contentAlignment = Alignment.Center,
+		) {
+			if (imageUrl != null) {
+				AsyncImage(
+					modifier = Modifier.fillMaxSize(),
+					url = imageUrl,
+					blurHash = primaryImage?.blurHash,
+					aspectRatio = primaryImage?.aspectRatio ?: 1f,
+				)
+			}
+		}
+
 		Column(modifier = Modifier.weight(1f)) {
 			Text(
 				text = channel.name.orEmpty(),
@@ -467,4 +499,6 @@ private fun ChannelRow(
 }
 
 private val ROW_HEIGHT = 96.dp
+private val LOGO_SIZE = 72.dp
+private const val LOGO_SIZE_PX = 144
 private const val NUMBER_ENTRY_TIMEOUT_MS = 1_500L
