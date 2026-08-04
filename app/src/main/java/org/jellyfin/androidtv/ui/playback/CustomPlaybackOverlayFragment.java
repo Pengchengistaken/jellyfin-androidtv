@@ -665,8 +665,8 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
             return;
         }
 
-        // Kiosk list applies pin + 4K filter; zapping must walk that same order
-        // so D-pad down from 广东珠江 lands on 广东4K, not SortName's next channel.
+        // Kiosk list hides 4K and applies the curated sort; zapping must walk
+        // that same order so D-pad matches what the channel list shows.
         List<BaseItemDto> channels = BuildConfig.KIOSK_MODE
                 ? LiveTvChannelFilters.INSTANCE.applyKioskChannelOrder(rawChannels)
                 : rawChannels;

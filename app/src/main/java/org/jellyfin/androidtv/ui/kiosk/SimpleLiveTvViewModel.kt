@@ -80,7 +80,7 @@ class SimpleLiveTvViewModel(
 					val removed = rawChannels.size - channels.size
 					if (removed > 0) {
 						Timber.i(
-							"Loaded %d live TV channels (filtered %d redundant 4K)",
+							"Loaded %d live TV channels (excluded %d 4K)",
 							channels.size,
 							removed,
 						)
