@@ -53,7 +53,7 @@ class LiveTvChannelFiltersTests : FunSpec({
 		)
 	}
 
-	test("pinPreferredChannels puts 广东珠江 and 广东4K first") {
+	test("pinPreferredChannels puts 广东4K first and 广东珠江 second") {
 		val channels = listOf(
 			channel("CCTV-1高清", number = "1"),
 			channel("国学频道", number = "58"),
@@ -64,8 +64,8 @@ class LiveTvChannelFiltersTests : FunSpec({
 		)
 
 		LiveTvChannelFilters.pinPreferredChannels(channels).map { it.name } shouldContainExactly listOf(
-			"广东珠江",
 			"广东4K 4K",
+			"广东珠江",
 			"CCTV-1高清",
 			"国学频道",
 			"广东卫视高清",
@@ -83,8 +83,8 @@ class LiveTvChannelFiltersTests : FunSpec({
 		)
 
 		LiveTvChannelFilters.applyKioskChannelOrder(channels).map { it.name } shouldContainExactly listOf(
-			"广东珠江",
 			"广东4K 4K",
+			"广东珠江",
 			"广东体育高清",
 			"深圳卫视高清",
 		)

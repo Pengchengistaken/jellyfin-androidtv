@@ -90,10 +90,10 @@ object LiveTvChannelFilters {
 		return pinned + remaining
 	}
 
-	/** Ordered pin targets: 广东珠江, then 广东4K. */
+	/** Ordered pin targets: 广东4K first, then 广东珠江. */
 	private val PINNED_CHANNELS = listOf(
-		PinSpec(names = setOf("广东珠江"), numbers = setOf("53")),
 		PinSpec(names = setOf("广东4K 4K", "广东4K"), numbers = setOf("115")),
+		PinSpec(names = setOf("广东珠江"), numbers = setOf("53")),
 	)
 
 	private data class PinSpec(
