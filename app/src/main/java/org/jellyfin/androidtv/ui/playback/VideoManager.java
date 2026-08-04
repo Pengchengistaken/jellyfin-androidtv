@@ -21,6 +21,7 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
@@ -233,7 +234,10 @@ public class VideoManager {
         );
         exoPlayerBuilder.setTrackSelector(trackSelector);
 
-        DefaultExtractorsFactory extractorsFactory = new DefaultExtractorsFactory().setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 3);
+        DefaultExtractorsFactory extractorsFactory = new DefaultExtractorsFactory()
+                // Live progressive TS often starts mid-GOP without an immediate PAT/PMT;
+                // search farther so Amlogic boxes don't fail with UnrecognizedInputFormatException.
+                .setTsExtractorTimestampSearchBytes(TsExtractor.TS_PACKET_SIZE * 1800);
         extractorsFactory.setConstantBitrateSeekingEnabled(true);
         extractorsFactory.setConstantBitrateSeekingAlwaysEnabled(true);
         DefaultDataSource.Factory dataSourceFactory = new DefaultDataSource.Factory(context, exoPlayerHttpDataSourceFactory);
@@ -414,10 +418,29 @@ public class VideoManager {
                 }
             }
 
-            MediaItem mediaItem = new MediaItem.Builder()
+            MediaItem.Builder mediaItemBuilder = new MediaItem.Builder()
                     .setUri(Uri.parse(path))
-                    .setSubtitleConfigurations(subtitleConfigurations)
-                    .build();
+                    .setSubtitleConfigurations(subtitleConfigurations);
+
+            // Progressive live DirectPlay URLs have no .ts extension; without an
+            // explicit mime type ExoPlayer sniffs the bitstream and often fails on
+            // Amlogic. Never force this for HLS (.m3u8) — container is still "ts"
+            // there (segment container) and a TS mime breaks playlist parsing.
+            boolean isHls = path.contains(".m3u8") || path.contains("master.m3u8");
+            String container = streamInfo.getContainer();
+            if (!isHls && container != null) {
+                String c = container.toLowerCase(java.util.Locale.ROOT);
+                if (c.contains("ts") || c.contains("mpegts") || c.contains("m2ts")) {
+                    mediaItemBuilder.setMimeType(MimeTypes.VIDEO_MP2T);
+                    Timber.i("Forcing MPEG-TS mime type for container=%s", container);
+                } else if (c.contains("mp4") || c.contains("m4v") || c.contains("mov")) {
+                    mediaItemBuilder.setMimeType(MimeTypes.VIDEO_MP4);
+                } else if (c.contains("mkv") || c.contains("matroska")) {
+                    mediaItemBuilder.setMimeType(MimeTypes.VIDEO_MATROSKA);
+                }
+            }
+
+            MediaItem mediaItem = mediaItemBuilder.build();
 
             mExoPlayer.setMediaItem(mediaItem);
             mExoPlayer.prepare();

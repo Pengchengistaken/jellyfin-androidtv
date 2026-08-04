@@ -16,6 +16,7 @@ import org.jellyfin.sdk.api.client.extensions.videosApi
 import org.jellyfin.sdk.model.api.PlayMethod
 import org.jellyfin.sdk.model.api.PlaybackInfoDto
 import org.jellyfin.sdk.model.api.PlaybackInfoResponse
+import timber.log.Timber
 
 private fun createStreamInfo(
 	api: ApiClient,
@@ -103,12 +104,27 @@ class PlaybackManager(
 	suspend fun awaitStopEncoding(stream: StreamInfo?) = stopEncodingProcess(stream)
 
 	private suspend fun stopEncodingProcess(stream: StreamInfo?) {
-		val playSessionId = stream?.playSessionId ?: return
-		if (stream.playMethod == PlayMethod.DIRECT_PLAY) return
+		if (stream == null) return
+		val liveStreamId = stream.mediaSource?.liveStreamId
+		val playSessionId = stream.playSessionId
+
 		runCatching {
 			withContext(Dispatchers.IO) {
-				api.hlsSegmentApi.stopEncodingProcess(api.deviceInfo.id, playSessionId)
+				// DirectPlay live TV still holds a server-side live-stream lock; release
+				// it before opening the next channel or zaps race and return empty TS.
+				if (!liveStreamId.isNullOrEmpty()) {
+					api.mediaInfoApi.closeLiveStream(liveStreamId)
+				}
+				if (!playSessionId.isNullOrEmpty() && stream.playMethod != PlayMethod.DIRECT_PLAY) {
+					api.hlsSegmentApi.stopEncodingProcess(api.deviceInfo.id, playSessionId)
+				}
 			}
+		}
+
+		// Brief pause so the tuner/proxy can tear down before the next open —
+		// without this, progressive DirectPlay occasionally returns unreadable TS.
+		if (!liveStreamId.isNullOrEmpty()) {
+			kotlinx.coroutines.delay(350)
 		}
 	}
 
@@ -117,6 +133,13 @@ class PlaybackManager(
 		startTimeTicks: Long
 	) = runCatching {
 		val response = withContext(Dispatchers.IO) {
+			Timber.i(
+				"Requesting PlaybackInfo: directPlay=%s directStream=%s subIdx=%s burnSubs=%s",
+				options.enableDirectPlay,
+				options.enableDirectStream,
+				options.subtitleStreamIndex,
+				options.alwaysBurnInSubtitleWhenTranscoding,
+			)
 			api.mediaInfoApi.getPostedPlaybackInfo(
 				itemId = requireNotNull(options.itemId) { "Item id cannot be null" },
 				data = PlaybackInfoDto(
@@ -127,7 +150,9 @@ class PlaybackManager(
 					enableDirectPlay = options.enableDirectPlay,
 					maxAudioChannels = options.maxAudioChannels,
 					audioStreamIndex = options.audioStreamIndex.takeIf { it != null && it >= 0 },
-					subtitleStreamIndex = options.subtitleStreamIndex,
+					// -1 means "disabled"; null means "server default" (which can force
+					// subtitle burn-in and a full live-TV re-encode).
+					subtitleStreamIndex = options.subtitleStreamIndex ?: -1,
 					allowVideoStreamCopy = true,
 					allowAudioStreamCopy = true,
 					autoOpenLiveStream = true,
@@ -135,6 +160,16 @@ class PlaybackManager(
 				)
 			).content
 		}
+
+		val source = response.mediaSources.firstOrNull()
+		Timber.i(
+			"PlaybackInfo result: error=%s sources=%d supportsDirectPlay=%s supportsDirectStream=%s transcodeUrl=%s",
+			response.errorCode,
+			response.mediaSources.size,
+			source?.supportsDirectPlay,
+			source?.supportsDirectStream,
+			source?.transcodingUrl != null,
+		)
 
 		if (response.errorCode != null) {
 			throw PlaybackException().apply {

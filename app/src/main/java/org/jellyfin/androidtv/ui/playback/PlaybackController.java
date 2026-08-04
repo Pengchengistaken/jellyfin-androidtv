@@ -12,6 +12,7 @@ import android.view.WindowManager;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.jellyfin.androidtv.BuildConfig;
 import org.jellyfin.androidtv.R;
 import org.jellyfin.androidtv.data.compat.PlaybackException;
 import org.jellyfin.androidtv.data.compat.StreamInfo;
@@ -165,6 +166,9 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     public void setItems(List<BaseItemDto> items) {
         mItems = items;
         mCurrentIndex = 0;
+        // New channel / queue — restore DirectPlay preference so a previous live-TV
+        // sniff failure doesn't force every subsequent zap onto slow HLS transcode.
+        resetPlayerErrors();
     }
 
     public float getPlaybackSpeed() {
@@ -264,7 +268,9 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         lastPlaybackError = Instant.now().toEpochMilli();
 
         if (playbackRetries < 3) {
-            if (mFragment != null)
+            // Skip the toast for the first live-TV recovery — DirectPlay→DirectStream
+            // fallback is expected on this hardware and should stay silent.
+            if (!(isLiveTv && playbackRetries == 1) && mFragment != null)
                 Utils.showToast(mFragment.getContext(), mFragment.getString(R.string.player_error));
             Timber.i("Player error encountered - retrying");
             stop();
@@ -520,17 +526,34 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         internalOptions.setItemId(item.getId());
         internalOptions.setMediaSources(item.getMediaSources());
         internalOptions.setAlwaysBurnInSubtitleWhenTranscoding(userPreferences.getValue().get(UserPreferences.Companion.getSubtitlesBurnDuringTranscode()));
-        // Prefer DirectPlay/DirectStream for fast channel zapping; fall back to
-        // transcoding on retry (see playerErrorReset). Kiosk still caps bitrate via
-        // applyKioskPlaybackDefaults and prefers a fast H.264 encode profile.
-        if (playbackRetries > 0 || (isLiveTv && !directStreamLiveTv)) internalOptions.setEnableDirectPlay(false);
-        if (playbackRetries > 1) internalOptions.setEnableDirectStream(false);
+        // Live TV on this server only offers a fast path via DirectPlay (server-side
+        // HLS remux is disabled when DirectPlay is off — UseMostCompatible forces
+        // a full ffmpeg encode). Keep DirectPlay enabled; ExoPlayer is biased to
+        // MPEG-TS via mime type in VideoManager. Allow one DirectPlay retry after
+        // a zap race before falling back to HLS.
+        if (isLiveTv) {
+            if (!directStreamLiveTv || playbackRetries > 1) {
+                Timber.i("Disabling DirectPlay (retries=%s directStreamLiveTv=%s)", playbackRetries, directStreamLiveTv);
+                internalOptions.setEnableDirectPlay(false);
+            }
+            if (playbackRetries > 2) internalOptions.setEnableDirectStream(false);
+        } else {
+            if (playbackRetries > 0) internalOptions.setEnableDirectPlay(false);
+            if (playbackRetries > 1) internalOptions.setEnableDirectStream(false);
+        }
         if (mCurrentOptions != null) {
             internalOptions.setSubtitleStreamIndex(mCurrentOptions.getSubtitleStreamIndex());
             internalOptions.setAudioStreamIndex(mCurrentOptions.getAudioStreamIndex());
         }
         if (forcedSubtitleIndex != null) {
             internalOptions.setSubtitleStreamIndex(forcedSubtitleIndex);
+        }
+        // Burning subs forces a full ffmpeg re-encode (~20s per zap). Live TV for
+        // elderly users doesn't need them — keep remux/DirectPlay subtitle-free.
+        if (BuildConfig.KIOSK_MODE && isLiveTv) {
+            Timber.i("Kiosk live TV options: disable subtitle burn-in");
+            internalOptions.setAlwaysBurnInSubtitleWhenTranscoding(false);
+            internalOptions.setSubtitleStreamIndex(-1);
         }
         MediaSourceInfo currentMediaSource = getCurrentMediaSource();
         if (forcedAudioLanguage != null) {
@@ -666,6 +689,10 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         } else {
             // No saved preference, use server default
             mCurrentOptions.setSubtitleStreamIndex(response.getMediaSource().getDefaultSubtitleStreamIndex());
+        }
+        // Keep kiosk live TV subtitle-free so the next zap stays on DirectStream remux.
+        if (BuildConfig.KIOSK_MODE && isLiveTv) {
+            mCurrentOptions.setSubtitleStreamIndex(-1);
         }
         setDefaultAudioIndex(response);
         Timber.i("default audio index set to %s remote default %s", mDefaultAudioIndex, response.getMediaSource().getDefaultAudioStreamIndex());
@@ -938,6 +965,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     private void resetPlayerErrors() {
         playbackRetries = 0;
+        directStreamLiveTv = userPreferences.getValue().get(UserPreferences.Companion.getLiveTvDirectPlayEnabled());
     }
 
     private void clearPlaybackSessionOptions() {
@@ -1269,7 +1297,14 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             startReportLoop();
         }
 
-        Timber.i("Play method: %s", mCurrentStreamInfo.getPlayMethod() == PlayMethod.TRANSCODE ? "Trans" : "Direct");
+        Timber.i(
+                "Play method: %s",
+                mCurrentStreamInfo.getPlayMethod() == PlayMethod.TRANSCODE
+                        ? "Trans"
+                        : mCurrentStreamInfo.getPlayMethod() == PlayMethod.DIRECT_STREAM
+                        ? "DirectStream"
+                        : "DirectPlay"
+        );
 
         if (mPlaybackState == PlaybackState.PAUSED) {
             mPlaybackState = PlaybackState.PLAYING;
@@ -1305,8 +1340,14 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         }
 
         if (isLiveTv && directStreamLiveTv) {
-            Utils.showToast(mFragment.getContext(), mFragment.getString(R.string.msg_error_live_stream));
-            directStreamLiveTv = false;
+            // Progressive live DirectPlay can fail once after a rapid zap (empty TS).
+            // Retry DirectPlay once before falling back to slow HLS transcode.
+            if (playbackRetries >= 1) {
+                Timber.i("Live TV DirectPlay failed twice; falling back to HLS");
+                directStreamLiveTv = false;
+            } else {
+                Timber.i("Live TV DirectPlay failed; retrying DirectPlay once");
+            }
         } else {
             String msg = mFragment.getString(R.string.video_error_unknown_error);
             Timber.e("Playback error - %s", msg);

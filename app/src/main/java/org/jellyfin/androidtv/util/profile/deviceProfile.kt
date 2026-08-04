@@ -50,7 +50,10 @@ private val hlsMpegTsAudioCodecs = arrayOf(
 	Codec.Audio.AAC,
 	Codec.Audio.AC3,
 	Codec.Audio.EAC3,
-	Codec.Audio.MP3
+	Codec.Audio.MP3,
+	// MPEG-1/2 Layer II is common on broadcast live TV; keep it so DirectStream
+	// can remux instead of re-encoding audio.
+	Codec.Audio.MP2,
 )
 
 private val hlsFmp4AudioCodecs = arrayOf(
@@ -108,6 +111,7 @@ fun createDeviceProfile(
 
 	val supportsHevc = mediaTest.supportsHevc()
 	val supportsHevcMain10 = mediaTest.supportsHevcMain10()
+	val supportsMpeg2 = mediaTest.supportsMpeg2()
 	val hevcMainLevel = userHEVCLevel ?: mediaTest.getHevcMainLevel()
 	val hevcMain10Level = userHEVCLevel ?: mediaTest.getHevcMain10Level()
 	val supportsAVC = mediaTest.supportsAVC()
@@ -143,16 +147,22 @@ fun createDeviceProfile(
 	maxStreamingBitrate = maxBitrate
 
 	/// Transcoding profiles
-	// Video — kiosk prefers H.264 first: encoding starts much faster than HEVC,
-	// which matters for live-TV channel zapping when DirectPlay is unavailable.
+	// Video codecs listed here are also eligible for DirectStream (remux/copy).
+	// Amlogic SC2 (ohm) has MPEG-2 HW decode; including it avoids a slow full
+	// re-encode when live DirectPlay of progressive TS fails. Kiosk lists H.264
+	// first so any unavoidable encode starts faster than HEVC.
 	val hlsVideoCodecs = when {
+		// Kiosk targets Amlogic SC2 (ohm): always advertise MPEG-2 so live
+		// DirectStream can remux common broadcast sources without re-encoding.
 		BuildConfig.KIOSK_MODE -> listOfNotNull(
 			Codec.Video.H264,
 			if (supportsHevc) Codec.Video.HEVC else null,
+			Codec.Video.MPEG2VIDEO,
 		).toTypedArray()
 		else -> listOfNotNull(
 			if (supportsHevc) Codec.Video.HEVC else null,
 			Codec.Video.H264,
+			if (supportsMpeg2) Codec.Video.MPEG2VIDEO else null,
 		).toTypedArray()
 	}
 
@@ -167,7 +177,9 @@ fun createDeviceProfile(
 		audioCodec(*hlsMpegTsAudioCodecs.filter(allowedAudioCodecs::contains).toTypedArray())
 
 		copyTimestamps = false
-		enableSubtitlesInManifest = true
+		// Subtitles in the HLS manifest force SubtitleMethod=Encode on many live
+		// sources and a full ffmpeg re-encode. Kiosk live TV doesn't need them.
+		enableSubtitlesInManifest = !BuildConfig.KIOSK_MODE
 	}
 
 	transcodingProfile {
@@ -181,7 +193,7 @@ fun createDeviceProfile(
 		audioCodec(*hlsFmp4AudioCodecs.filter(allowedAudioCodecs::contains).toTypedArray())
 
 		copyTimestamps = false
-		enableSubtitlesInManifest = true
+		enableSubtitlesInManifest = !BuildConfig.KIOSK_MODE
 	}
 
 	// Audio

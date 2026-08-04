@@ -53,5 +53,7 @@ class MediaCodecCapabilitiesTest(
 
 	fun supportsVc1(): Boolean = codecQuery.hasCodecForMime(MimeTypes.VIDEO_VC1)
 
+	fun supportsMpeg2(): Boolean = codecQuery.hasCodecForMime(MimeTypes.VIDEO_MPEG2)
+
 	fun getMaxResolution(mime: String): Size = codecQuery.getMaxResolution(mime)
 }
