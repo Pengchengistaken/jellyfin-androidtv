@@ -25,6 +25,7 @@ import org.jellyfin.androidtv.preference.constant.RefreshRateSwitchingBehavior;
 import org.jellyfin.androidtv.preference.constant.StillWatchingBehavior;
 import org.jellyfin.androidtv.preference.constant.ZoomMode;
 import org.jellyfin.androidtv.ui.InteractionTrackerViewModel;
+import org.jellyfin.androidtv.ui.kiosk.LiveTvChannelFilters;
 import org.jellyfin.androidtv.ui.livetv.TvManager;
 import org.jellyfin.androidtv.util.TimeUtils;
 import org.jellyfin.androidtv.util.Utils;
@@ -604,6 +605,16 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             internalOptions.setAlwaysBurnInSubtitleWhenTranscoding(false);
             internalOptions.setSubtitleStreamIndex(-1);
         }
+        // High-bitrate UHD live feeds (often 20–35 Mbps) blow past residential
+        // WAN upload; force a HEVC re-encode capped at 8 Mbps for any 4K channel.
+        boolean force4kHevcTranscode = isLiveTv
+                && LiveTvChannelFilters.INSTANCE.is4kChannelName(item.getName());
+        if (force4kHevcTranscode) {
+            Timber.i("4K live TV: force HEVC transcode at 8 Mbps (disable DirectPlay/DirectStream)");
+            internalOptions.setEnableDirectPlay(false);
+            internalOptions.setEnableDirectStream(false);
+            internalOptions.setAllowVideoStreamCopy(false);
+        }
         MediaSourceInfo currentMediaSource = getCurrentMediaSource();
         if (forcedAudioLanguage != null) {
             // find the first audio stream with the requested language
@@ -617,11 +628,17 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         if (!isLiveTv && currentMediaSource != null) {
             internalOptions.setMediaSourceId(currentMediaSource.getId());
         }
-        DeviceProfile internalProfile = DeviceProfileKt.createDeviceProfile(
-                mFragment.getContext(),
-                userPreferences.getValue(),
-                get(ServerVersion.class)
-        );
+        DeviceProfile internalProfile = force4kHevcTranscode
+                ? DeviceProfileKt.createDeviceProfileFor4kHevcTranscode(
+                        mFragment.getContext(),
+                        userPreferences.getValue(),
+                        get(ServerVersion.class)
+                )
+                : DeviceProfileKt.createDeviceProfile(
+                        mFragment.getContext(),
+                        userPreferences.getValue(),
+                        get(ServerVersion.class)
+                );
         internalOptions.setProfile(internalProfile);
         return internalOptions;
     }
@@ -691,6 +708,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         } else {
             Utils.showToast(mFragment.getContext(), mFragment.getString(R.string.msg_cannot_play));
         }
+        stopSpinner();
         if (mFragment != null) mFragment.closePlayer();
     }
 
@@ -800,10 +818,25 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     public void startSpinner() {
         spinnerOff = false;
+        updatePlaybackLoadingVisible(true);
     }
 
     public void stopSpinner() {
         spinnerOff = true;
+        updatePlaybackLoadingVisible(false);
+    }
+
+    /** Only 4K forced-transcode waits are long enough to need a visible spinner. */
+    private void updatePlaybackLoadingVisible(boolean visible) {
+        if (mFragment == null) return;
+        if (visible) {
+            BaseItemDto item = getCurrentlyPlayingItem();
+            boolean show = isLiveTv
+                    && item != null
+                    && LiveTvChannelFilters.INSTANCE.is4kChannelName(item.getName());
+            if (!show) return;
+        }
+        mFragment.setPlaybackLoadingVisible(visible);
     }
 
     public int getAudioStreamIndex() {
@@ -998,6 +1031,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     public void endPlayback(Boolean closeActivity) {
         PlaybackControllerHelperKt.cancelLiveTvReconnect(this);
+        stopSpinner();
         if (closeActivity && mFragment != null) {
             mFragment.closePlayer();
         }

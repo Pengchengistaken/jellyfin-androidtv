@@ -68,6 +68,9 @@ private val hlsFmp4AudioCodecs = arrayOf(
 	Codec.Audio.TRUEHD
 )
 
+/** Forced bitrate for live 4K → HEVC remote-friendly transcodes (bits/s). */
+const val LIVE_4K_TRANSCODE_BITRATE = 8_000_000
+
 private fun UserPreferences.getMaxBitrate(): Int {
 	var maxBitrate = this[UserPreferences.maxBitrate].toFloatOrNull()
 
@@ -83,14 +86,45 @@ fun createDeviceProfile(
 	userPreferences: UserPreferences,
 	serverVersion: ServerVersion,
 ) = createDeviceProfile(
+	context = context,
+	userPreferences = userPreferences,
+	serverVersion = serverVersion,
+	maxBitrateOverride = null,
+	preferHevcTranscode = false,
+)
+
+/**
+ * Device profile for live 4K: cap streaming at [LIVE_4K_TRANSCODE_BITRATE] and
+ * prefer HEVC so the server re-encodes high-bitrate UHD feeds for WAN use.
+ */
+fun createDeviceProfileFor4kHevcTranscode(
+	context: Context,
+	userPreferences: UserPreferences,
+	serverVersion: ServerVersion,
+) = createDeviceProfile(
+	context = context,
+	userPreferences = userPreferences,
+	serverVersion = serverVersion,
+	maxBitrateOverride = LIVE_4K_TRANSCODE_BITRATE,
+	preferHevcTranscode = true,
+)
+
+fun createDeviceProfile(
+	context: Context,
+	userPreferences: UserPreferences,
+	serverVersion: ServerVersion,
+	maxBitrateOverride: Int?,
+	preferHevcTranscode: Boolean,
+) = createDeviceProfile(
 	mediaTest = MediaCodecCapabilitiesTest(userPreferences[UserPreferences.softwareCodecsEnabled]),
-	maxBitrate = userPreferences.getMaxBitrate(),
+	maxBitrate = maxBitrateOverride ?: userPreferences.getMaxBitrate(),
 	isAC3Enabled = userPreferences[UserPreferences.ac3Enabled],
 	downMixAudio = userPreferences[UserPreferences.audioBehaviour] == AudioBehavior.DOWNMIX_TO_STEREO,
 	assDirectPlay = userPreferences[UserPreferences.assDirectPlay],
 	pgsDirectPlay = userPreferences[UserPreferences.pgsDirectPlay],
 	userAVCLevel = userPreferences[UserPreferences.userAVCLevel].level,
 	userHEVCLevel = userPreferences[UserPreferences.userHEVCLevel].level,
+	preferHevcTranscode = preferHevcTranscode,
 )
 
 fun createDeviceProfile(
@@ -102,6 +136,7 @@ fun createDeviceProfile(
 	pgsDirectPlay: Boolean,
 	userAVCLevel: Int?,
 	userHEVCLevel: Int?,
+	preferHevcTranscode: Boolean = false,
 ) = buildDeviceProfile {
 	val allowedAudioCodecs = when {
 		downMixAudio -> downmixSupportedAudioCodecs
@@ -152,6 +187,11 @@ fun createDeviceProfile(
 	// re-encode when live DirectPlay of progressive TS fails. Kiosk lists H.264
 	// first so any unavoidable encode starts faster than HEVC.
 	val hlsVideoCodecs = when {
+		// Live 4K WAN path: ask the server for HEVC at the lowered bitrate.
+		preferHevcTranscode -> listOfNotNull(
+			if (supportsHevc) Codec.Video.HEVC else null,
+			Codec.Video.H264,
+		).toTypedArray()
 		// Kiosk targets Amlogic SC2 (ohm): always advertise MPEG-2 so live
 		// DirectStream can remux common broadcast sources without re-encoding.
 		BuildConfig.KIOSK_MODE -> listOfNotNull(

@@ -67,7 +67,9 @@ class SimpleLiveTvViewModel(
 				}
 			}.fold(
 				onSuccess = { rawChannels ->
-					val channels = LiveTvChannelFilters.filterRedundant4kChannels(rawChannels)
+					val channels = LiveTvChannelFilters.pinPreferredChannels(
+						LiveTvChannelFilters.filterRedundant4kChannels(rawChannels),
+					)
 					val removed = rawChannels.size - channels.size
 					if (removed > 0) {
 						Timber.i(

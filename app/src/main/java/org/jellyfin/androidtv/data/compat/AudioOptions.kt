@@ -7,6 +7,11 @@ import java.util.UUID
 open class AudioOptions {
 	var enableDirectPlay = true
 	var enableDirectStream = true
+	/**
+	 * When false, the server must re-encode video (no stream copy / remux of
+	 * the source video track). Used for forced 4K → HEVC bitrate caps.
+	 */
+	var allowVideoStreamCopy = true
 	var itemId: UUID? = null
 	var mediaSources: List<MediaSourceInfo>? = null
 	var profile: DeviceProfile? = null

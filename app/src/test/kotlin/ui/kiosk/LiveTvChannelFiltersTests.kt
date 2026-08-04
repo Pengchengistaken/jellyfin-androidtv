@@ -52,10 +52,31 @@ class LiveTvChannelFiltersTests : FunSpec({
 			"广东卫视高清",
 		)
 	}
+
+	test("pinPreferredChannels puts 广东珠江 and 广东4K first") {
+		val channels = listOf(
+			channel("CCTV-1高清", number = "1"),
+			channel("国学频道", number = "58"),
+			channel("广东珠江", number = "53"),
+			channel("广东卫视高清"),
+			channel("广东4K 4K", number = "115"),
+			channel("深圳卫视高清"),
+		)
+
+		LiveTvChannelFilters.pinPreferredChannels(channels).map { it.name } shouldContainExactly listOf(
+			"广东珠江",
+			"广东4K 4K",
+			"CCTV-1高清",
+			"国学频道",
+			"广东卫视高清",
+			"深圳卫视高清",
+		)
+	}
 })
 
-private fun channel(name: String) = BaseItemDto(
+private fun channel(name: String, number: String? = null) = BaseItemDto(
 	id = UUID.randomUUID(),
 	name = name,
+	number = number,
 	type = BaseItemKind.TV_CHANNEL,
 )

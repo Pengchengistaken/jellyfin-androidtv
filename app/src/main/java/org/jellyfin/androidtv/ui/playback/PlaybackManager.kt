@@ -134,9 +134,11 @@ class PlaybackManager(
 	) = runCatching {
 		val response = withContext(Dispatchers.IO) {
 			Timber.i(
-				"Requesting PlaybackInfo: directPlay=%s directStream=%s subIdx=%s burnSubs=%s",
+				"Requesting PlaybackInfo: directPlay=%s directStream=%s allowVideoCopy=%s maxBitrate=%s subIdx=%s burnSubs=%s",
 				options.enableDirectPlay,
 				options.enableDirectStream,
+				options.allowVideoStreamCopy,
+				options.profile?.maxStreamingBitrate,
 				options.subtitleStreamIndex,
 				options.alwaysBurnInSubtitleWhenTranscoding,
 			)
@@ -153,7 +155,7 @@ class PlaybackManager(
 					// -1 means "disabled"; null means "server default" (which can force
 					// subtitle burn-in and a full live-TV re-encode).
 					subtitleStreamIndex = options.subtitleStreamIndex ?: -1,
-					allowVideoStreamCopy = true,
+					allowVideoStreamCopy = options.allowVideoStreamCopy,
 					allowAudioStreamCopy = true,
 					autoOpenLiveStream = true,
 					alwaysBurnInSubtitleWhenTranscoding = options.alwaysBurnInSubtitleWhenTranscoding,

@@ -1307,6 +1307,14 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
             leanbackOverlayFragment.updateCurrentPosition();
     }
 
+    /** Full-screen loading spinner while 4K HEVC transcode is preparing. */
+    public void setPlaybackLoadingVisible(boolean visible) {
+        if (binding == null) return;
+        View loading = binding.playbackLoading;
+        if (loading == null) return;
+        loading.post(() -> loading.setVisibility(visible ? View.VISIBLE : View.GONE));
+    }
+
     public void setSecondaryTime(long time) {
     }
 

@@ -65,4 +65,44 @@ object LiveTvChannelFilters {
 		if (removeIds.isEmpty()) return channels
 		return channels.filter { it.id !in removeIds }
 	}
+
+	/**
+	 * Move preferred kiosk stations to the front of the list, preserving
+	 * [PINNED_CHANNELS] order among themselves and relative order of the rest.
+	 */
+	fun pinPreferredChannels(channels: List<BaseItemDto>): List<BaseItemDto> {
+		if (channels.isEmpty() || PINNED_CHANNELS.isEmpty()) return channels
+
+		val remaining = channels.toMutableList()
+		val pinned = ArrayList<BaseItemDto>(PINNED_CHANNELS.size)
+		for (spec in PINNED_CHANNELS) {
+			val index = remaining.indexOfFirst(spec::matches)
+			if (index >= 0) pinned += remaining.removeAt(index)
+		}
+		if (pinned.isEmpty()) return channels
+		return pinned + remaining
+	}
+
+	/** Ordered pin targets: 广东珠江, then 广东4K. */
+	private val PINNED_CHANNELS = listOf(
+		PinSpec(names = setOf("广东珠江"), numbers = setOf("53")),
+		PinSpec(names = setOf("广东4K 4K", "广东4K"), numbers = setOf("115")),
+	)
+
+	private data class PinSpec(
+		val names: Set<String>,
+		val numbers: Set<String> = emptySet(),
+	) {
+		fun matches(channel: BaseItemDto): Boolean {
+			val number = channel.number?.trim().orEmpty()
+			if (number.isNotEmpty() && number in numbers) return true
+			val name = channel.name?.trim().orEmpty()
+			if (name.isEmpty()) return false
+			if (name in names) return true
+			// Accept "广东4K …" display variants without requiring an exact string.
+			return names.any { pin ->
+				pin.length >= 3 && name.startsWith(pin) && !name.contains("卫视")
+			}
+		}
+	}
 }
