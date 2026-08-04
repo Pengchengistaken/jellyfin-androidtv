@@ -1410,6 +1410,14 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
         if (navigating) return;
         navigating = true;
 
+        // Kiosk: always return to the live-TV channel list. Using Destinations.home
+        // would open the classic Jellyfin home — and can race with StartupActivity's
+        // HOME-intent reset(simpleLiveTv) when the user presses the Home key.
+        if (BuildConfig.KIOSK_MODE) {
+            navigationRepository.getValue().reset(Destinations.INSTANCE.getSimpleLiveTv(), true);
+            return;
+        }
+
         if (navigationRepository.getValue().getCanGoBack()) {
             navigationRepository.getValue().goBack();
         } else {

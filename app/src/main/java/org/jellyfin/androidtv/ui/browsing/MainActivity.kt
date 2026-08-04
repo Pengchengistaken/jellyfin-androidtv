@@ -27,6 +27,7 @@ import org.jellyfin.androidtv.ui.base.JellyfinTheme
 import org.jellyfin.androidtv.ui.base.ProvideLocalInteractionTracker
 import org.jellyfin.androidtv.ui.composable.compat.AppNavigationHost
 import org.jellyfin.androidtv.ui.kiosk.SimpleLiveTvFragment
+import org.jellyfin.androidtv.ui.navigation.Destinations
 import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 import org.jellyfin.androidtv.ui.screensaver.InAppScreensaver
 import org.jellyfin.androidtv.ui.settings.compat.MainActivitySettings
@@ -88,6 +89,17 @@ class MainActivity : FragmentActivity() {
 					MainActivitySettings()
 				}
 			}
+		}
+	}
+
+	override fun onNewIntent(intent: Intent) {
+		super.onNewIntent(intent)
+		setIntent(intent)
+
+		// HOME launcher re-entry: StartupActivity hands off here. Ensure we land on
+		// the live-TV list even if a concurrent closePlayer() tried to open HomeFragment.
+		if (BuildConfig.KIOSK_MODE) {
+			navigationRepository.reset(Destinations.simpleLiveTv, clearHistory = true)
 		}
 	}
 
