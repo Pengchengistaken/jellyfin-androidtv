@@ -5,9 +5,13 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jellyfin.androidtv.data.compat.StreamInfo
 import org.jellyfin.androidtv.ui.playback.segment.MediaSegmentAction
 import org.jellyfin.androidtv.ui.playback.segment.MediaSegmentRepository
 import org.jellyfin.androidtv.util.sdk.end
@@ -21,6 +25,8 @@ import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod
 import org.koin.android.ext.android.inject
 import timber.log.Timber
 import java.util.UUID
+
+private var activeLiveTvReconnectJob: Job? = null
 
 fun PlaybackController.getLiveTvChannel(
 	id: UUID,
@@ -37,6 +43,42 @@ fun PlaybackController.getLiveTvChannel(
 			callback(channel)
 		}
 	}
+}
+
+/**
+ * Close the previous live-stream/transcode session fully, then reopen the current
+ * channel. Sequencing avoids DirectPlay races that push the server onto a slow
+ * ffmpeg transcode path (often 10–20s to first frame).
+ */
+fun PlaybackController.reconnectCurrentLiveTv(previousStream: StreamInfo?, delayMs: Long) {
+	val fragment = fragment ?: return
+	val playbackManager by fragment.inject<PlaybackManager>()
+
+	activeLiveTvReconnectJob?.cancel()
+	activeLiveTvReconnectJob = fragment.lifecycleScope.launch {
+		try {
+			if (delayMs > 0) delay(delayMs)
+			Timber.i("Awaiting live-stream close before reconnect")
+			playbackManager.awaitStopEncoding(previousStream)
+			if (!hasFragment() || !isLiveTv) {
+				Timber.w("Live TV reconnect aborted after session close")
+				return@launch
+			}
+			Timber.i("Executing live TV reconnect play(0)")
+			play(0)
+		} catch (e: CancellationException) {
+			Timber.d("Live TV reconnect cancelled")
+			throw e
+		} catch (e: Exception) {
+			Timber.e(e, "Live TV reconnect failed after session close")
+			if (hasFragment() && isLiveTv) play(0)
+		}
+	}
+}
+
+fun PlaybackController.cancelLiveTvReconnect() {
+	activeLiveTvReconnectJob?.cancel()
+	activeLiveTvReconnectJob = null
 }
 
 @OptIn(UnstableApi::class)

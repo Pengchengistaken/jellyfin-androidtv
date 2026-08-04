@@ -258,14 +258,24 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     }
 
     public void playerErrorEncountered() {
-        // reset the retry count if it's been more than 30s since previous error
+        // Reset the retry count (and restore DirectPlay) if playback was healthy
+        // for 30s — otherwise a single earlier fallback sticks forever on slow HLS.
         if (playbackRetries > 0 && Instant.now().toEpochMilli() - lastPlaybackError > 30000) {
             Timber.i("playback stabilized - retry count reset to 0 from %s", playbackRetries);
             playbackRetries = 0;
+            restoreLiveTvDirectPlayPreference("stable_playback");
         }
 
         playbackRetries++;
         lastPlaybackError = Instant.now().toEpochMilli();
+
+        // Kiosk live TV: never leave the player on transient stream ends/errors.
+        // Keep reconnecting with light backoff so elderly users don't land on the
+        // channel list mid-broadcast.
+        if (BuildConfig.KIOSK_MODE && isLiveTv) {
+            scheduleLiveTvReconnect("player_error");
+            return;
+        }
 
         if (playbackRetries < 3) {
             // Skip the toast for the first live-TV recovery — DirectPlay→DirectStream
@@ -274,7 +284,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
                 Utils.showToast(mFragment.getContext(), mFragment.getString(R.string.player_error));
             Timber.i("Player error encountered - retrying");
             stop();
-            play(mCurrentPosition);
+            play(isLiveTv ? 0 : mCurrentPosition);
         } else {
             mPlaybackState = PlaybackState.ERROR;
             if (mFragment != null) {
@@ -282,6 +292,44 @@ public class PlaybackController implements PlaybackControllerNotifiable {
                 mFragment.closePlayer();
             }
         }
+    }
+
+    private void restoreLiveTvDirectPlayPreference(String reason) {
+        if (!isLiveTv) return;
+        boolean preferDirect = userPreferences.getValue().get(UserPreferences.Companion.getLiveTvDirectPlayEnabled());
+        if (preferDirect && !directStreamLiveTv) {
+            Timber.i("Restoring live TV DirectPlay (%s)", reason);
+            directStreamLiveTv = true;
+        }
+    }
+
+    /**
+     * Reopen the current live channel from the live edge.
+     * Used when ExoPlayer hits {@code STATE_ENDED} (playlist gap / underrun) or when
+     * kiosk mode keeps retrying after player errors.
+     */
+    private void scheduleLiveTvReconnect(String reason) {
+        if (mFragment == null) {
+            Timber.w("Cannot reconnect live TV (%s) — no fragment", reason);
+            return;
+        }
+
+        // Keep DirectPlay for the first couple of attempts in a burst; only then
+        // temporarily fall back to remux/HLS. DirectPlay restores after stability.
+        if (directStreamLiveTv && playbackRetries >= 3) {
+            Timber.i("Live TV reconnect: temporary HLS fallback after %s attempts (%s)", playbackRetries, reason);
+            directStreamLiveTv = false;
+        }
+
+        // Short backoff only; waiting on LiveStreams/Close is the real sequencing.
+        long delayMs = Math.min(2_000L, Math.max(0L, (playbackRetries - 1) * 500L));
+        Timber.i("Live TV reconnect in %sms (attempt=%s reason=%s directPlay=%s)",
+                delayMs, playbackRetries, reason, directStreamLiveTv);
+
+        StreamInfo previousStream = mCurrentStreamInfo;
+        // Close the server session ourselves (awaited) so the next open can DirectPlay.
+        stop(true);
+        PlaybackControllerHelperKt.reconnectCurrentLiveTv(this, previousStream, delayMs);
     }
 
     private void getDisplayModes() {
@@ -528,15 +576,16 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         internalOptions.setAlwaysBurnInSubtitleWhenTranscoding(userPreferences.getValue().get(UserPreferences.Companion.getSubtitlesBurnDuringTranscode()));
         // Live TV on this server only offers a fast path via DirectPlay (server-side
         // HLS remux is disabled when DirectPlay is off — UseMostCompatible forces
-        // a full ffmpeg encode). Keep DirectPlay enabled; ExoPlayer is biased to
-        // MPEG-TS via mime type in VideoManager. Allow one DirectPlay retry after
-        // a zap race before falling back to HLS.
+        // a full ffmpeg encode). Gate DirectPlay solely on the live-TV flag so a
+        // reconnect burst can still reopen with DirectPlay on attempts 1–2.
         if (isLiveTv) {
-            if (!directStreamLiveTv || playbackRetries > 1) {
+            if (!directStreamLiveTv) {
                 Timber.i("Disabling DirectPlay (retries=%s directStreamLiveTv=%s)", playbackRetries, directStreamLiveTv);
                 internalOptions.setEnableDirectPlay(false);
             }
-            if (playbackRetries > 2) internalOptions.setEnableDirectStream(false);
+            if (!directStreamLiveTv && playbackRetries > 2) {
+                internalOptions.setEnableDirectStream(false);
+            }
         } else {
             if (playbackRetries > 0) internalOptions.setEnableDirectPlay(false);
             if (playbackRetries > 1) internalOptions.setEnableDirectStream(false);
@@ -948,6 +997,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     }
 
     public void endPlayback(Boolean closeActivity) {
+        PlaybackControllerHelperKt.cancelLiveTvReconnect(this);
         if (closeActivity && mFragment != null) {
             mFragment.closePlayer();
         }
@@ -1358,6 +1408,23 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     @Override
     public void onCompletion() {
         Timber.i("On Completion fired");
+        // Live HLS/TS often reports STATE_ENDED on underrun or playlist gaps.
+        // That is not "episode finished" — reconnect the current channel instead
+        // of closing the overlay and dumping the user on the channel list.
+        if (isLiveTv) {
+            Timber.i("Live TV STATE_ENDED — reconnecting instead of ending playback");
+            // Stream-end is usually a gap, not a codec problem. Prefer DirectPlay
+            // again unless we are still inside a rapid failure burst.
+            if (playbackRetries == 0 || Instant.now().toEpochMilli() - lastPlaybackError > 15_000) {
+                if (playbackRetries > 0) {
+                    Timber.i("Resetting live TV retry burst after gap before STATE_ENDED reconnect");
+                    playbackRetries = 0;
+                }
+                restoreLiveTvDirectPlayPreference("state_ended");
+            }
+            playerErrorEncountered();
+            return;
+        }
         itemComplete();
     }
 
