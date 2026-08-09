@@ -6,6 +6,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Process
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import org.jellyfin.androidtv.telemetry.TelemetryService
 import org.jellyfin.androidtv.ui.startup.StartupActivity
 import timber.log.Timber
@@ -23,6 +26,27 @@ class JellyfinApplication : Application() {
 	override fun onCreate() {
 		super.onCreate()
 		installCrashRestartHandler()
+		if (BuildConfig.KIOSK_MODE) installKioskBackgroundKill()
+	}
+
+	/**
+	 * Kiosk boxes are low on memory/CPU. Leaving the app resident whenever it loses the
+	 * foreground (e.g. the maintenance settings launcher is opened) competes with whatever's
+	 * running for those resources and has been a source of stutter when the kiosk gets the
+	 * foreground back. So instead of pausing, kill the process outright the moment no activity
+	 * of ours is visible — [ProcessLifecycleOwner]'s onStop only fires for that case, not for
+	 * internal activity-to-activity handoffs (StartupActivity -> MainActivity) or rotation.
+	 * StartupActivity is registered as HOME/LEANBACK_LAUNCHER, so switching back to this app
+	 * cold-starts it straight back into live TV playback (see Destinations.simpleLiveTv).
+	 */
+	private fun installKioskBackgroundKill() {
+		ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+			override fun onStop(owner: LifecycleOwner) {
+				Timber.i("Kiosk app lost the foreground — killing process to free resources")
+				Process.killProcess(Process.myPid())
+				exitProcess(0)
+			}
+		})
 	}
 
 	/**
