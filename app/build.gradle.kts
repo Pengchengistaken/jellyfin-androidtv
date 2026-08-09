@@ -1,8 +1,17 @@
+import java.util.Properties
+
 plugins {
 	alias(libs.plugins.aboutlibraries)
 	alias(libs.plugins.android.application)
 	alias(libs.plugins.kotlin.compose)
 	alias(libs.plugins.kotlin.serialization)
+}
+
+// local.properties is not exposed as a Gradle property (AGP only reads sdk.dir from it), so load
+// it here. Kiosk credentials live in this file because it is gitignored.
+val localProperties = Properties().apply {
+	val file = rootProject.file("local.properties")
+	if (file.exists()) file.inputStream().use { load(it) }
 }
 
 android {
@@ -17,6 +26,11 @@ android {
 		applicationId = namespace
 		versionName = project.getVersionName()
 		versionCode = getVersionCode(versionName!!)
+
+		// Prefer ABIs used by Android 6 TV boxes / phones; drop x86 to shrink the APK.
+		ndk {
+			abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+		}
 
 		// Kiosk / elderly-friendly live TV launcher mode
 		buildConfigField("boolean", "KIOSK_MODE", "true")
@@ -33,6 +47,15 @@ android {
 		isCoreLibraryDesugaringEnabled = true
 	}
 
+	// Android 6.0 / old TV boxes: extract .so at install time instead of mmap-from-APK.
+	// Modern AGP defaults (uncompressed libs + extractNativeLibs=false) often fail with
+	// "There was a problem parsing the package" on those PackageManagers.
+	packaging {
+		jniLibs {
+			useLegacyPackaging = true
+		}
+	}
+
 	signingConfigs {
 		val keystoreFile = getProperty("keystore.file")
 		val keystorePassword = getProperty("keystore.password")
@@ -45,7 +68,16 @@ android {
 				storePassword = keystorePassword
 				keyAlias = signingKeyAlias
 				keyPassword = signingKeyPassword
+				// Android 6 / old TV installers: keep JAR signing; v2 optional.
+				enableV1Signing = true
+				enableV2Signing = true
 			}
+		}
+
+		// Ensure debug-signed local installs keep JAR (v1) signing for API 23.
+		getByName("debug") {
+			enableV1Signing = true
+			enableV2Signing = true
 		}
 	}
 
@@ -53,6 +85,14 @@ android {
 		includeInBundle = false
 		includeInApk = false
 	}
+
+	// Kiosk auto-login values baked in at compile time from local.properties (gitignored).
+	// Used as a fallback when the persist.sys.jellyfin.* system properties are unset, which is
+	// the case on retail TVs where `setprop` needs root.
+	fun kioskProperty(name: String) = (localProperties.getProperty(name) ?: project.getProperty(name))
+		.orEmpty()
+		.replace("\\", "\\\\")
+		.replace("\"", "\\\"")
 
 	buildTypes {
 		release {
@@ -70,12 +110,13 @@ android {
 
 			buildConfigField("boolean", "DEVELOPMENT", "false")
 
-			// Never bake credentials into release builds — kiosk login must come from system properties
-			buildConfigField("String", "KIOSK_DEV_SERVER", "\"\"")
-			buildConfigField("String", "KIOSK_DEV_USER", "\"\"")
-			buildConfigField("String", "KIOSK_DEV_PASSWORD", "\"\"")
+			// Bake the kiosk credentials in: this TV cannot be rooted, so setprop is unavailable.
+			buildConfigField("String", "KIOSK_DEV_SERVER", "\"${kioskProperty("kiosk.server")}\"")
+			buildConfigField("String", "KIOSK_DEV_USER", "\"${kioskProperty("kiosk.user")}\"")
+			buildConfigField("String", "KIOSK_DEV_PASSWORD", "\"${kioskProperty("kiosk.password")}\"")
 
-			signingConfig = signingConfigs.findByName("release")
+			// Prefer configured release keystore; fall back to debug signing for local kiosk installs.
+			signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
 		}
 
 		debug {
@@ -92,13 +133,8 @@ android {
 
 			buildConfigField("boolean", "DEVELOPMENT", (defaultConfig.versionCode!! < 100).toString())
 
-			// Debug-only fallback for kiosk auto-login, used when the system properties are unset.
+			// Fallback for kiosk auto-login, used when the system properties are unset.
 			// Configure in local.properties: kiosk.server / kiosk.user / kiosk.password
-			fun kioskProperty(name: String) = project.getProperty(name)
-				.orEmpty()
-				.replace("\\", "\\\\")
-				.replace("\"", "\\\"")
-
 			buildConfigField("String", "KIOSK_DEV_SERVER", "\"${kioskProperty("kiosk.server")}\"")
 			buildConfigField("String", "KIOSK_DEV_USER", "\"${kioskProperty("kiosk.user")}\"")
 			buildConfigField("String", "KIOSK_DEV_PASSWORD", "\"${kioskProperty("kiosk.password")}\"")

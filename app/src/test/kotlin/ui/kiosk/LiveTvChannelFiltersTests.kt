@@ -1,8 +1,8 @@
 package org.jellyfin.androidtv.ui.kiosk
 
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
-import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -52,7 +52,7 @@ class LiveTvChannelFiltersTests : FunSpec({
 			.map { it.id } shouldContainExactly listOf(first.id)
 	}
 
-	test("applyKioskChannelOrder dedupes then follows curated groups") {
+	test("applyKioskChannelOrder dedupes then keeps only the whitelist, in pin order") {
 		val preferredGuangdong = channel(
 			"广东卫视高清",
 			id = UUID.fromString("85180fb9-40a1-6059-93b9-ae955412d86a"),
@@ -69,30 +69,45 @@ class LiveTvChannelFiltersTests : FunSpec({
 				otherGuangdong,
 				preferredGuangdong,
 				channel("深圳都市频道高清", number = "72"),
-				channel("老故事", number = "100"),
-				channel("广东珠江", number = "53"),
+				channel("老故事", number = "97"),
+				channel("大湾区卫视", number = "10"),
+				channel("IPTV谍战剧场", number = "41"),
+				channel("IPTV热播剧场", number = "47"),
+				channel("爱大剧", number = "40"),
+				channel("广东珠江", number = "51"),
 				channel("广东4K 4K", number = "115"),
 			),
 		)
 
 		ordered.map { it.name } shouldContainExactly listOf(
 			"广东珠江",
+			"大湾区卫视",
 			"广东卫视高清",
+			"IPTV谍战剧场",
+			"IPTV热播剧场",
+			"爱大剧",
 			"老故事",
-			"深圳都市频道高清",
-			"CCTV-1高清",
-			"浙江卫视高清",
 		)
 		ordered.first { it.name == "广东卫视高清" }.id shouldBe preferredGuangdong.id
 	}
 
-	test("sortRank puts Shenzhen ahead of other Guangdong and satellites") {
-		LiveTvChannelFilters.sortRank(channel("深圳卫视高清")) shouldBeLessThan
-			LiveTvChannelFilters.sortRank(channel("广东体育"))
-		LiveTvChannelFilters.sortRank(channel("广东体育")) shouldBeLessThan
-			LiveTvChannelFilters.sortRank(channel("CCTV-1高清"))
-		LiveTvChannelFilters.sortRank(channel("CCTV-1高清")) shouldBeLessThan
-			LiveTvChannelFilters.sortRank(channel("湖南卫视高清"))
+	test("applyKioskChannelOrder drops every CCTV-5 feed") {
+		val ordered = LiveTvChannelFilters.applyKioskChannelOrder(
+			listOf(
+				channel("CCTV-5+高清"),
+				channel("CCTV-5体育(央视网备) 高清", number = "64"),
+				channel("CCTV-5体育 高清"),
+			),
+		)
+
+		ordered.shouldBeEmpty()
+	}
+
+	test("pins match by name even after the server renumbers a channel") {
+		// 广东珠江 moved 53 -> 51 on the server; the pin must still resolve.
+		LiveTvChannelFilters.pinIndex(channel("广东珠江", number = "51")) shouldBe 0
+		// A stale pin number must not capture whichever station now holds it.
+		LiveTvChannelFilters.pinIndex(channel("某个陌生台", number = "53")) shouldBe null
 	}
 })
 

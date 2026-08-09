@@ -413,6 +413,8 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
 
     @Override
     public boolean onKey(View v, int keyCode, KeyEvent event) {
+        if (BuildConfig.KIOSK_MODE && handleKioskKey(keyCode, event)) return true;
+
         if (event.isLongPress()) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
                 if (mSelectedProgramView instanceof ProgramGridCell)
@@ -478,9 +480,34 @@ public class CustomPlaybackOverlayFragment extends Fragment implements LiveTvGui
         }
     }
 
+    /**
+     * Kiosk key policy, applied before anything else on both key paths (the fragment listener
+     * fed by MainActivity, and the leanback overlay's intercept listener):
+     * left/right do nothing at all, and Back quits the app instead of returning to a channel
+     * list — the kiosk no longer has one.
+     */
+    private boolean handleKioskKey(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            return true;
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            // Act once, on release, so a single press doesn't finish twice.
+            if (event.getAction() == KeyEvent.ACTION_UP && !navigating) {
+                navigating = true;
+                requireActivity().finish();
+            }
+            return true;
+        }
+
+        return false;
+    }
+
     private View.OnKeyListener keyListener = new View.OnKeyListener() {
         @Override
         public boolean onKey(View v, int keyCode, KeyEvent event) {
+            if (BuildConfig.KIOSK_MODE && handleKioskKey(keyCode, event)) return true;
+
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (!mGuideVisible)
                     leanbackOverlayFragment.setShouldShowOverlay(true);

@@ -4,9 +4,12 @@ import org.jellyfin.sdk.model.api.BaseItemDto
 import java.util.UUID
 
 /**
- * Kiosk live-TV channel presentation: hide every 4K/UHD station, drop
- * same-name duplicates (prefer the lower-bitrate feed measured on device),
- * then sort into the preferred browse / zap order.
+ * Kiosk live-TV channel presentation: keep only the [EXPLICIT_PINS] whitelist, drop
+ * same-name duplicates (prefer the lower-bitrate feed measured on device), then sort
+ * into the preferred browse / zap order.
+ *
+ * The whitelist drives both the channel list and the in-player up/down zap order, so the
+ * two can never disagree. Zapping wraps around the ends of this list.
  */
 object LiveTvChannelFilters {
 	private val FOUR_K_NAME = Regex("""(?i)4\s*[Kk]|超高清|UHD""")
@@ -35,22 +38,25 @@ object LiveTvChannelFilters {
 		"黑龙江卫视高清" to UUID.fromString("bc7cf398-8a33-b817-49dc-b32d92a64acf"),
 	)
 
-	/** Exact / numbered pins, in display order (before regional groups). */
+	/**
+	 * The complete kiosk channel list, in display order. Anything not named here is hidden
+	 * from both the list and the zap order.
+	 *
+	 * Matched by name only. Channel numbers are deliberately not used: the server renumbers
+	 * channels between catalog refreshes (verified 2026-08-08 — 广东珠江 moved 53→51, 老故事
+	 * 100→97), and a stale number can collide with a different station's current number.
+	 */
 	private val EXPLICIT_PINS = listOf(
-		PinSpec(names = setOf("广东珠江"), numbers = setOf("53")),
-		PinSpec(names = setOf("大湾区卫视"), numbers = setOf("10")),
-		PinSpec(names = setOf("广东卫视高清"), numbers = emptySet()),
-		PinSpec(names = setOf("IPTV谍战剧场"), numbers = setOf("42")),
-		PinSpec(names = setOf("IPTV热播剧场"), numbers = setOf("49")),
-		PinSpec(names = setOf("爱大剧"), numbers = setOf("41")),
-		PinSpec(names = setOf("老故事"), numbers = setOf("100")),
+		PinSpec(names = setOf("广东珠江")),
+		PinSpec(names = setOf("大湾区卫视")),
+		PinSpec(names = setOf("广东卫视高清")),
+		PinSpec(names = setOf("IPTV谍战剧场")),
+		PinSpec(names = setOf("IPTV热播剧场")),
+		PinSpec(names = setOf("爱大剧")),
+		PinSpec(names = setOf("老故事")),
+		// No CCTV-5: every feed the server carries for it ("CCTV-5体育 高清", the
+		// "(央视网备)" backup, and the separate "CCTV-5+高清") stutters on this TV.
 	)
-
-	private const val RANK_SHENZHEN = 100
-	private const val RANK_GUANGDONG = 200
-	private const val RANK_CCTV = 300
-	private const val RANK_SATELLITE = 400
-	private const val RANK_OTHER = 500
 
 	fun is4kChannelName(name: String?): Boolean =
 		!name.isNullOrBlank() && FOUR_K_NAME.containsMatchIn(name)
@@ -81,40 +87,28 @@ object LiveTvChannelFilters {
 
 	/**
 	 * Kiosk channel list + in-player zap order:
-	 * 1. Drop 4K  2. Dedup same names  3. Explicit pins then regional groups.
+	 * 1. Drop 4K  2. Dedup same names  3. Keep only [EXPLICIT_PINS], in pin order.
 	 */
 	fun applyKioskChannelOrder(channels: List<BaseItemDto>): List<BaseItemDto> {
 		val visible = dedupeSameNameChannels(filterOut4kChannels(channels))
-		if (visible.size <= 1) return visible
+		if (visible.isEmpty()) return visible
 
 		return visible
-			.mapIndexed { index, channel -> Triple(sortRank(channel), index, channel) }
-			.sortedWith(compareBy({ it.first }, { it.second }))
-			.map { it.third }
+			.mapNotNull { channel -> pinIndex(channel)?.let { rank -> rank to channel } }
+			.sortedBy { it.first }
+			.map { it.second }
 	}
 
-	internal fun sortRank(channel: BaseItemDto): Int {
-		EXPLICIT_PINS.forEachIndexed { index, spec ->
-			if (spec.matches(channel)) return index
-		}
-
-		val name = channel.name.orEmpty()
-		return when {
-			name.contains("深圳") -> RANK_SHENZHEN
-			name.contains("广东") -> RANK_GUANGDONG
-			name.contains("CCTV", ignoreCase = true) -> RANK_CCTV
-			name.contains("卫视") -> RANK_SATELLITE
-			else -> RANK_OTHER
-		}
+	/** Position of [channel] in the whitelist, or `null` when it is not a kiosk channel. */
+	internal fun pinIndex(channel: BaseItemDto): Int? {
+		val index = EXPLICIT_PINS.indexOfFirst { spec -> spec.matches(channel) }
+		return if (index >= 0) index else null
 	}
 
 	private data class PinSpec(
 		val names: Set<String>,
-		val numbers: Set<String> = emptySet(),
 	) {
 		fun matches(channel: BaseItemDto): Boolean {
-			val number = channel.number?.trim().orEmpty()
-			if (number.isNotEmpty() && number in numbers) return true
 			val name = channel.name?.trim().orEmpty()
 			return name.isNotEmpty() && name in names
 		}

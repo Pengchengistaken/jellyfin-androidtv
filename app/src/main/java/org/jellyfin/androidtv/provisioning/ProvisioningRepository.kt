@@ -19,8 +19,8 @@ import timber.log.Timber
  * Each key is looked up under [PREFIXES] in order, so a vendor can bake values into
  * `ro.jellyfin.*` at build time or set `persist.sys.jellyfin.*` during provisioning.
  *
- * In debug builds only, values from `local.properties` act as a fallback so the app can be
- * tested on devices where `setprop` is not permitted.
+ * Values from `local.properties` are compiled into BuildConfig and act as a fallback so the app
+ * works on retail devices where `setprop` is not permitted.
  */
 class ProvisioningRepository {
 	suspend fun loadConfig(): ProvisioningConfig? = withContext(Dispatchers.IO) {
@@ -63,8 +63,7 @@ class ProvisioningRepository {
 		SystemProperties.get(prefix + key)
 	}
 
-	private fun devFallback(value: String): String? =
-		if (BuildConfig.DEBUG) value.trim().ifBlank { null } else null
+	private fun devFallback(value: String): String? = value.trim().ifBlank { null }
 
 	private fun String.toBooleanFlag(): Boolean = when (lowercase()) {
 		"1", "true", "yes", "on" -> true
